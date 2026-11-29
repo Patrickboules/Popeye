@@ -36,8 +36,8 @@ from pathlib import Path
 import pyarrow.parquet as pq
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-from dataset_downloader import DatasetDownloader
-from normalization_pipeline import NormalizationPipeline
+from ..data.dataset_downloader import DatasetDownloader
+from ..data.normalization_pipeline import NormalizationPipeline
 
 
 @dataclass(frozen=True)
@@ -130,7 +130,7 @@ class TokenizerTrainer:
 
     def __init__(self, config: TokenizerConfig | None = None, root: Path | None = None) -> None:
         self.config = config or TokenizerConfig()
-        self.root = root or Path(__file__).resolve().parents[1]
+        self.root = root or Path(__file__).resolve().parents[3]
         if self.config.kind not in {"bytelevel", "metaspace"}:
             raise ValueError(f"kind must be 'bytelevel' or 'metaspace', got {self.config.kind!r}")
         suffix = "" if self.config.vocab_size == 32_768 else f"_{self.config.vocab_size // 1024}k"

@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from corpus_cleaner import TypeAPreparation
-from normalization_pipeline import NormalizationPipeline
+from .corpus_cleaner import TypeAPreparation
+from .normalization_pipeline import NormalizationPipeline
 
 
 @dataclass(frozen=True)

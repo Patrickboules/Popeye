@@ -47,7 +47,7 @@ import pyarrow.parquet as pq
 from ftfy.badness import is_bad
 from tqdm import tqdm
 
-from dataset_downloader import DatasetDownloader, TokenEstimator
+from .dataset_downloader import DatasetDownloader, TokenEstimator
 
 
 class TypeAPreparation:
