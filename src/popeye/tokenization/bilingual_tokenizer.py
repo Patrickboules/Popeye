@@ -24,7 +24,7 @@ class BilingualTokenizer:
     PAD = "[PAD]"
 
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or Path(__file__).resolve().parents[1] / "tokenizer" / "metaspace" / "tokenizer.json"
+        self.path = path or Path(__file__).resolve().parents[3] / "tokenizer" / "metaspace" / "tokenizer.json"
         self._tokenizer = Tokenizer.from_file(str(self.path))
         self.eos_id = self._tokenizer.token_to_id(self.EOS)
         self.pad_id = self._tokenizer.token_to_id(self.PAD)
