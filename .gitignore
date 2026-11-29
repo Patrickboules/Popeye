@@ -7,3 +7,9 @@ __pycache__/
 .agents/
 .aws/
 .codex/
+
+# Local data, generated reports and run logs
+data/
+reports/
+*.log
+.DS_Store
