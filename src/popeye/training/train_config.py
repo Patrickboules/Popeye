@@ -16,7 +16,7 @@ class TrainConfig:
 
     # Batch: batch_windows windows per optimizer step (x 1024 tokens each).
     batch_windows: int = 512  # 512 windows x 1,024 tokens = ~0.5M tokens per step
-    micro_batch_windows: int = 8  # what fits on the GPU; accumulation fills the rest
+    micro_batch_windows: int = 4  # what fits on the GPU (4 fits a 16 GB T4); accumulation fills the rest
 
     # Length of the run.
     max_steps: int = 4_000

@@ -73,7 +73,10 @@ class Trainer:
         if precision == "auto":
             if not on_cuda:
                 return None, False
-            precision = "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+            # T4 (compute capability 7.5) has no bf16 tensor cores: PyTorch may still report
+            # bf16 as "supported" there, but it is emulated and several times slower than fp16.
+            native_bf16 = torch.cuda.get_device_capability(self.device)[0] >= 8
+            precision = "bf16" if native_bf16 and torch.cuda.is_bf16_supported() else "fp16"
         if precision == "fp32":
             return None, False
         if not on_cuda:

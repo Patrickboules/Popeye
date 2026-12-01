@@ -161,3 +161,12 @@ def test_missing_training_file_is_reported(tmp_path):
 def test_fp16_without_cuda_is_rejected(tmp_path, data):
     with pytest.raises(ValueError):
         Trainer(tiny_model_config(), make_config(tmp_path, precision="fp16"))
+
+
+@pytest.mark.parametrize(("capability", "expected", "scaler"), [((7, 5), torch.float16, True), ((8, 0), torch.bfloat16, False)])
+def test_auto_precision_uses_fp16_on_t4_and_bf16_on_ampere(tmp_path, data, monkeypatch, capability, expected, scaler):
+    trainer = Trainer(tiny_model_config(), make_config(tmp_path))
+    trainer.device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: capability)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)  # T4 claims this too
+    assert trainer._pick_precision("auto") == (expected, scaler)
