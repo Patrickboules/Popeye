@@ -39,6 +39,7 @@ The first plan (600M / 400M / 1B) was measured with Qwen2.5's tokenizer, which o
   - `tokenizer_trainer.py`: trains the BPE tokenizer on a sample of `data/clean/` and writes `tokenizer/metaspace/`.
   - `training_shards.py`: encodes `data/clean/`, splits long documents at paragraph/sentence boundaries, and packs whole pieces into 1024-token windows in `data/tokens/<source>/{train,val}_*.npy`.
   - `popeye_tokenizer.py`: `PopeyeTokenizer`, the interface to `tokenizer/metaspace/tokenizer.json` (`encode`, `encode_batch`, `decode`, `normalize`, `tokens`, `eos_id`, `pad_id`, `vocab_size`).
+  - `training/`: pre-training loop. `Trainer` (gradient accumulation, bf16/fp16/fp32, AdamW, cosine schedule, eval, atomic checkpoints, exact resume), `StepSampler` (data order depends only on the step), `TrainConfig`, and `train.py` (CLI: `python -m popeye.training.train --data-dir data/processed/pretraining --out-dir runs/popeye`). Reads `train.bin` / `eval.bin` from `data/pack_corpus.py` through `PackedDataset`.
   - `model_config.py`: `ModelConfig`, the model's sizes (vocab 32,768, context 1,024, embedding 768, 12 layers, 12 heads; about 110.9M parameters with tied embeddings), with validation, `num_parameters()`, `save()` / `load()`.
   - `noise_profiler.py`: measures noise and the Type A + B impact on samples, and writes `reports/noise_profile.{md,json}`.
 
