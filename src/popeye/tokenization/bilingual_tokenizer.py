@@ -43,12 +43,29 @@ class BilingualTokenizer:
         return self._tokenizer.normalizer.normalize_str(text)
 
     def encode(self, text: str, add_eos: bool = False) -> list[int]:
-        ids = self._tokenizer.encode(text).ids
+        ids = self._tokenizer.encode(
+            text,
+            add_special_tokens=False
+        ).ids
+
         return ids + [self.eos_id] if add_eos else ids
 
-    def encode_batch(self, texts: list[str], add_eos: bool = False) -> list[list[int]]:
-        encodings = self._tokenizer.encode_batch(texts)
-        return [e.ids + [self.eos_id] if add_eos else e.ids for e in encodings]
+
+    def encode_batch(
+        self,
+        texts: list[str],
+        add_eos: bool = False
+    ) -> list[list[int]]:
+
+        encodings = self._tokenizer.encode_batch(
+            texts,
+            add_special_tokens=False
+        )
+
+        return [
+            e.ids + [self.eos_id] if add_eos else e.ids
+            for e in encodings
+        ]
 
     def decode(self, ids: list[int], skip_special: bool = True) -> str:
         """Turns ids back into text; [EOS] and [PAD] are dropped unless ``skip_special`` is False."""
