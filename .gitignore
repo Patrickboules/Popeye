@@ -2,6 +2,7 @@
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 
 # Local agent and credential metadata
 .agents/
@@ -9,7 +10,7 @@ __pycache__/
 .codex/
 
 # Local data, generated reports and run logs
-data/
+/data/
 reports/
 *.log
 .DS_Store
