@@ -170,3 +170,29 @@ def test_auto_precision_uses_fp16_on_t4_and_bf16_on_ampere(tmp_path, data, monke
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: capability)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)  # T4 claims this too
     assert trainer._pick_precision("auto") == (expected, scaler)
+
+
+def test_resume_from_checkpoint_saved_without_a_grad_scaler(tmp_path, data):
+    """A bf16 session (A100/L4) saves an empty scaler state; resuming it on an fp16 session (T4) must work."""
+    Trainer(tiny_model_config(), make_config(tmp_path, max_steps=3)).train()
+
+    class StrictScaler:  # behaves like an enabled GradScaler: raises when given an empty state
+        loaded = None
+
+        def state_dict(self):
+            return {"scale": 1.0}
+
+        def load_state_dict(self, state):
+            if not state:
+                raise RuntimeError("The source state dict is empty")
+            StrictScaler.loaded = state
+
+    path = Checkpointer(tmp_path / "run", 2).latest()
+    state = torch.load(path, weights_only=True)
+    state["scaler"] = {}  # what a disabled scaler saves
+    torch.save(state, path)
+
+    trainer = Trainer(tiny_model_config(), make_config(tmp_path))
+    trainer.scaler = StrictScaler()
+    assert trainer.resume() is True and trainer.step == 3
+    assert StrictScaler.loaded is None  # empty state is skipped, not loaded

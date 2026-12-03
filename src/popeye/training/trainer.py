@@ -127,7 +127,8 @@ class Trainer:
             raise ValueError("Checkpoint was made with a different ModelConfig.")
         self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
-        self.scaler.load_state_dict(state["scaler"])
+        if state["scaler"]:  # empty when the checkpoint came from a run without loss scaling (bf16/fp32)
+            self.scaler.load_state_dict(state["scaler"])  # an enabled scaler raises on an empty state
         self.step = state["step"]
         self.best_val = state["best_val"]
         return True
