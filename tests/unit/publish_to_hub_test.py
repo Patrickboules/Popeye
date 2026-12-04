@@ -35,7 +35,7 @@ def test_stage_writes_clean_loadable_folder(tmp_path):
     assert "base model" in (folder / "README.md").read_text()
 
 
-def test_rejects_a_file_that_is_not_a_training_checkpoint(tmp_path):
+def test_rejects_a_file_with_no_weights(tmp_path):
     torch.save({"weights": 1}, tmp_path / "bad.pt")
     (tmp_path / "t.json").write_text("{}")
     with pytest.raises(ValueError):
@@ -51,3 +51,15 @@ def test_upload_needs_a_token(tmp_path, monkeypatch):
 def test_cli_is_private_by_default():
     args = PublishCLI().parse(["--checkpoint", "c.pt", "--repo-id", "a/b"])
     assert args.public is False and args.dry_run is False
+
+
+def test_weights_only_checkpoint_uses_the_fallback_config(tmp_path):
+    cfg, model = tiny_checkpoint(tmp_path / "full.pt")
+    torch.save({"model": model.state_dict(), "step": 7}, tmp_path / "best.pt")  # like best.pt
+    (tmp_path / "t.json").write_text("{}")
+    with pytest.raises(ValueError):
+        HubPublisher(tmp_path / "best.pt", tmp_path / "t.json").stage(tmp_path / "no")
+    folder = HubPublisher(tmp_path / "best.pt", tmp_path / "t.json", fallback_config=asdict(cfg)).stage(tmp_path / "ok")
+    saved = torch.load(folder / "model.pt", weights_only=True)
+    restored = PopeyeForCausalLM(ModelConfig(**saved["model_config"]))
+    restored.load_state_dict(saved["model"])

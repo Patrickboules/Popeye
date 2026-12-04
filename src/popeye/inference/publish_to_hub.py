@@ -67,7 +67,16 @@ Code: https://github.com/Patrickboules/Popeye
 class HubPublisher:
     """Stage a clean folder from a checkpoint, then upload it."""
 
-    def __init__(self, checkpoint: Path, tokenizer_json: Path, val_loss: str = "n/a", val_ppl: str = "n/a") -> None:
+    def __init__(
+        self,
+        checkpoint: Path,
+        tokenizer_json: Path,
+        val_loss: str = "n/a",
+        val_ppl: str = "n/a",
+        fallback_config: dict | None = None,
+    ) -> None:
+        # best.pt holds only {"model", "step"}; the config then comes from ``fallback_config``.
+        self.fallback_config = fallback_config
         self.checkpoint = Path(checkpoint)
         self.tokenizer_json = Path(tokenizer_json)
         self.val_loss = val_loss
@@ -78,11 +87,12 @@ class HubPublisher:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         state = torch.load(self.checkpoint, map_location="cpu", weights_only=True)
-        if "model" not in state or "model_config" not in state:
-            raise ValueError(f"{self.checkpoint} has no 'model' / 'model_config'; use a training checkpoint")
-        weights = {"model": state["model"], "model_config": state["model_config"], "step": int(state.get("step", 0))}
+        config = state.get("model_config") or self.fallback_config
+        if "model" not in state or config is None:
+            raise ValueError(f"{self.checkpoint} has no 'model' weights or model configuration")
+        weights = {"model": state["model"], "model_config": config, "step": int(state.get("step", 0))}
         torch.save(weights, folder / "model.pt")
-        (folder / "config.json").write_text(json.dumps(state["model_config"], indent=2) + "\n", encoding="utf-8")
+        (folder / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         shutil.copyfile(self.tokenizer_json, folder / "tokenizer.json")
         params = sum(t.numel() for t in state["model"].values()) / 1e6
         (folder / "README.md").write_text(
@@ -118,7 +128,13 @@ class PublishCLI:
 
     def run(self, argv: list[str] | None = None) -> str:
         args = self.parse(argv)
-        publisher = HubPublisher(args.checkpoint, args.tokenizer, args.val_loss, args.val_ppl)
+        from dataclasses import asdict
+
+        from ..modeling.model_config import ModelConfig
+        from ..tokenization.bilingual_tokenizer import BilingualTokenizer
+
+        config = asdict(ModelConfig.from_tokenizer(BilingualTokenizer(args.tokenizer)))
+        publisher = HubPublisher(args.checkpoint, args.tokenizer, args.val_loss, args.val_ppl, config)
         folder = publisher.stage(args.stage_dir)
         print("staged", folder, [f.name for f in sorted(folder.iterdir())])
         if args.dry_run:
