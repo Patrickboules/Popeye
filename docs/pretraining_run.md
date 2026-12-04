@@ -19,6 +19,22 @@
 
 Final train loss about 3.57 to 3.60 (no overfitting). `grad_norm` stayed about 0.2 to 0.3.
 
+## Results per source (best.pt = step 3,800; about 1M held-out tokens per source)
+
+Run with `python -m popeye.training.eval_by_source`. Held-out documents use the same hash bucket as `pack_corpus.py`.
+
+| source | documents | tokens | val_loss | val_ppl | bits per char | chars per token |
+|---|---:|---:|---:|---:|---:|---:|
+| English (`en_fineweb`) | 1,307 | 1,001,472 | 3.4568 | 31.72 | 1.267 | 3.94 |
+| Standard Arabic (`arb_standard`) | 942 | 1,011,712 | 3.8297 | 46.05 | 1.474 | 3.75 |
+| Egyptian Arabic (`arz_egyptian`) | 1,854 | 1,010,688 | 3.7069 | 40.73 | 1.521 | 3.51 |
+
+- Compare languages by bits per character: the tokenizer splits them differently (3.5 to 3.9 characters per token).
+- English is easiest. Egyptian Arabic has the highest bits per character, so it is the weakest source per character
+  even though its per-token loss is lower than Standard Arabic. It also has the shortest tokens (3.51 characters per token).
+- Bits per character uses raw document characters, so it is approximate for Arabic (the tokenizer normalizes text first).
+- Same caveats as above: about 1M tokens per source, and tokenizer/eval independence is unverified.
+
 ## Caveats
 
 - The eval set is small (524,288 tokens), so values are noisy.
