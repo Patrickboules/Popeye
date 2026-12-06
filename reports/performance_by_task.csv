@@ -1,0 +1,8 @@
+,chrF,chrF,chrF,keyword_f1,keyword_f1,keyword_f1,rougeL,rougeL,rougeL
+model,jais,popeye,qwen,jais,popeye,qwen,jais,popeye,qwen
+task,,,,,,,,,
+general_qa,0.2733,0.1905,0.2914,,,,0.0948,0.0963,0.1031
+how_to,0.2872,0.1991,0.3512,,,,0.1354,0.1149,0.168
+muscles_worked,0.2747,0.2507,0.3331,0.5137,0.4034,0.5458,0.1132,0.1177,0.1283
+pairing,0.2423,0.196,0.3102,,,,0.1264,0.102,0.1708
+target_muscle,0.2344,0.188,0.3133,0.4702,0.4066,0.4885,0.1158,0.1129,0.1441

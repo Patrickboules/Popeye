@@ -1,0 +1,4 @@
+model,chrF (base),chrF (fine-tuned),keyword_f1 (base),keyword_f1 (fine-tuned),language_match (base),language_match (fine-tuned),rouge1 (base),rouge1 (fine-tuned),rougeL (base),rougeL (fine-tuned)
+jais,0.214,0.2658,0.2804,0.492,0.79,0.83,0.1513,0.2349,0.0796,0.1189
+qwen,0.2739,0.323,0.3224,0.5172,0.78,0.81,0.1879,0.2911,0.0914,0.1451
+popeye,0.0746,0.2032,0.1887,0.405,0.49,0.91,0.0722,0.2095,0.0421,0.1091

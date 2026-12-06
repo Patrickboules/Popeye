@@ -1,0 +1,3 @@
+condition,test_loss,perplexity
+POPEYE base (continued-pretrained; adapter off),3.9680712223,52.8824339512
+POPEYE Fitness SFT v2 (adapter on),2.9506816864,19.1189824373

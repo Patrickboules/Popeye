@@ -1,0 +1,4 @@
+model,rouge1,rougeL,chrF,keyword_f1,language_match,sec_per_answer
+jais,0.2349,0.1189,0.2658,0.492,0.83,0.9371
+qwen,0.2911,0.1451,0.323,0.5172,0.81,2.1975
+popeye,0.2095,0.1091,0.2032,0.405,0.91,1.1001
