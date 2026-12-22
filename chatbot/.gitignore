@@ -1,0 +1,3 @@
+# Local user data: never commit
+workouts.db*
+traces.jsonl
