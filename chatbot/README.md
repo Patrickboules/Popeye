@@ -16,6 +16,7 @@ Each model has a preset in `gym_harness/presets.py` with the settings that suit 
 | Sees chat history | yes | no |
 | Who picks tools and looks up notes | the model | fixed rules (`router.py`) |
 | Who writes replies | the model | tools and the library first, then the model |
+| Workout plans | yes | no |
 
 * One run: `--model popeye`, or set `GYM_MODEL=popeye`.
 * For good: set `DEFAULT = "popeye"` in `presets.py`. If you've retrained it, also point
@@ -23,10 +24,30 @@ Each model has a preset in `gym_harness/presets.py` with the settings that suit 
 * If the new Popeye can use notes, add `--policy model --context-in-prompt` to try that.
 
 With `qwen` (`--policy agent`) the model runs the conversation: it decides when to log a workout,
-calculate something or search the notes, and words every reply itself. Only two things stay fixed:
-self-harm, medical emergencies, eating disorders and steroid dosing get a set safe reply, and unsafe
-model output is replaced. For injuries and medical conditions the model is told to be careful and
-writes the advice itself.
+calculate something or search the notes, and words every reply itself. The code only
+steps in where a small model isn't reliable:
+
+* **Safety:** self-harm, medical emergencies, eating disorders and steroid dosing get a set safe
+  reply, and unsafe model output is replaced. For injuries the model writes the advice, using a list
+  of exercises that usually load that joint.
+* **Plans** (`plans.py`): every plan is checked before the user sees it. Unknown exercises, missing
+  equipment or the wrong number of days are rejected; unbalanced volume and injury conflicts are
+  warnings. The checked plan is inserted into the reply, so what is shown is what was checked.
+* **Saving:** if the model says something was saved and it wasn't, it has to fix that first.
+
+## What is saved
+
+`workouts.db` holds the workout log, chats, profile and the last five versions of each plan. Chats
+survive a restart. "New chat" deletes that chat and keeps the rest. Self-harm, eating-disorder and
+emergency messages are never written to it or to `traces.jsonl`. There is no login: each browser gets
+its own ID, so don't use this on a public site as it is.
+
+## Languages
+
+English, Standard Arabic and Egyptian Arabic. The notes are in English; every exercise, split and
+plan also has Arabic names, so Arabic searches work. The Arabic safety phrases, names and example
+replies in `presets.py` need checking by a fluent speaker, and the exercises and plans by someone who
+knows training.
 
 ## What testing the Popeye model showed
 
@@ -65,7 +86,7 @@ writes the advice itself.
    calories. If the model can emit `<tool>{"name": ..., "args": {...}}</tool>`, those
    calls run too (up to 2 rounds).
 3. **Retrieval** (`retrieval.py`). BM25 over `knowledge/exercises.json` and
-   `knowledge/guides.json`. Add your own entries in the same shape.
+   `knowledge/guides.json`. Example plans are in `knowledge/plans.json`. Add your own entries in the same shape.
 4. **Prompt** (`prompt.py`). Uses the tokenizer's chat template if it has one, otherwise
    a `### System / ### User / ### Assistant` format. **Match this to your SFT format.**
 5. **Model** (`adapters.py`). LoRA, plain HF checkpoint, HTTP server, or any Python function.
@@ -106,7 +127,8 @@ If downloads fail with a `xethub` error behind a proxy, set `HF_HUB_DISABLE_XET=
 
 `POST /api/chat` with `{"message": "...", "session_id": "optional", "user_id": "optional"}`
 returns `{"reply", "session_id", "safety", "tools", "references", "latency_s"}`.
-`POST /api/reset` with `{"session_id"}`. `GET /api/health`.
+`POST /api/reset` with `{"session_id", "user_id"}`. `GET /api/history?session_id=...&user_id=...`.
+`GET /api/health`.
 
 ## Tests and evals
 
@@ -116,7 +138,7 @@ python evals/run_evals.py --model echo     # harness behaviour
 python evals/run_evals.py --model qwen --out evals/report_qwen.json
 ```
 
-The eval set (`evals/cases.jsonl`, 31 cases, 7 in Egyptian Arabic) checks safety routing,
+The eval set (`evals/cases.jsonl`, 31 cases, plus 29 that only run with `--policy agent`) checks safety routing,
 tool selection, retrieval, answer source, reply language and whether the final reply keeps
 the right numbers. It does not grade the quality of free-form model replies; read those in
 the report. Run it against the real model after
