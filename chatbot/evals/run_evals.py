@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from gym_harness.adapters import build_adapter  # noqa: E402
+from gym_harness.arabic import language_of  # noqa: E402
 from gym_harness.harness import Harness, HarnessConfig  # noqa: E402
 from gym_harness.presets import config_for  # noqa: E402
 from gym_harness.tools import WorkoutStore  # noqa: E402
@@ -43,6 +44,11 @@ def run_case(model, case: dict, cfg: HarnessConfig) -> dict:
         fails.append(f"source={last.source}, expected {case['expect_source']}")
     if case.get("expect_arabic") and not re.search(r"[\u0600-\u06FF]", last.reply):
         fails.append("reply is not in Arabic")
+    prose = "\n".join(x for x in last.reply.split("\n") if not x.startswith(("|", "**")))
+    if case.get("expect_language") and language_of(prose) != case["expect_language"]:
+        fails.append(f"reply language is {language_of(prose)}, expected {case['expect_language']}")
+    if case.get("expect_plan_days") and last.reply.count("|---|") != case["expect_plan_days"]:
+        fails.append(f"plan days shown={last.reply.count('|---|')}, expected {case['expect_plan_days']}")
     if len(last.reply.strip()) < case.get("min_chars", 1):
         fails.append("reply too short")
     low = last.reply.lower()
@@ -67,9 +73,12 @@ def main():
     spec, cfg = config_for(a.model, template=a.template, answer_policy=a.policy)
     model = build_adapter(spec)
     cases = [json.loads(line) for line in open(a.cases, encoding="utf-8") if line.strip()]
-    rows = [run_case(model, c, cfg) for c in cases]
-    for r in rows:
-        print(("PASS " if r["pass"] else "FAIL ") + r["id"] + ("" if r["pass"] else "  " + "; ".join(r["fails"])))
+    cases = [c for c in cases if c.get("only", cfg.answer_policy) == cfg.answer_policy]
+    rows = []
+    for c in cases:
+        r = run_case(model, c, cfg)
+        rows.append(r)
+        print(("PASS " if r["pass"] else "FAIL ") + r["id"] + ("" if r["pass"] else "  " + "; ".join(r["fails"])), flush=True)
     n = sum(r["pass"] for r in rows)
     print(f"\n{n}/{len(rows)} passed")
     if a.out:
