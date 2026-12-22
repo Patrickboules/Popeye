@@ -78,7 +78,9 @@ class HFAdapter:
 
             if not torch.cuda.is_available():
                 raise RuntimeError("hf-4bit needs an NVIDIA GPU. Use --model popeye to run on the CPU.")
-            kwargs = {"device_map": {"": 0}, "quantization_config": BitsAndBytesConfig(
+            # use_kernels=False: transformers would otherwise fetch compiled add-ons at startup. That fails
+            # offline, and with them the model hadn't loaded after 6 minutes on an RTX 4060 laptop.
+            kwargs = {"device_map": {"": 0}, "use_kernels": False, "quantization_config": BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
                 bnb_4bit_compute_dtype=torch.bfloat16)}
         self.model = AutoModelForCausalLM.from_pretrained(model_path, trust_remote_code=trust_remote_code, **kwargs)
@@ -102,9 +104,11 @@ class HFAdapter:
         if ids["input_ids"].shape[1] > budget:
             ids = {k: v[:, -budget:] for k, v in ids.items()}
         pad = self.tok.pad_token_id if self.tok.pad_token_id is not None else self.tok.eos_token_id
+        stop = {"stop_strings": params.stop, "tokenizer": self.tok} if params.stop else {}
         with torch.no_grad():
             out = self.model.generate(
                 **ids,
+                **stop,
                 max_new_tokens=params.max_new_tokens,
                 max_length=None,
                 do_sample=params.temperature > 0,
@@ -116,6 +120,9 @@ class HFAdapter:
             )
         text = self.tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True)
         return _apply_stop(text, params.stop)
+
+    def count_tokens(self, text: str) -> int:
+        return len(self.tok(text, add_special_tokens=False)["input_ids"])
 
     def chat_template(self, messages: list[dict], tools: list[dict] | None = None) -> str | None:
         """Use the tokenizer's own chat template when it has one."""
