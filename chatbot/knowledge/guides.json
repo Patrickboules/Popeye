@@ -1,0 +1,15 @@
+[
+ {"id":"progressive-overload","title":"Progressive overload","text":"To keep getting stronger, gradually increase the demand: add a little weight, add a rep, or add a set over time. A common beginner approach is to add 2.5 kg to upper body lifts and 5 kg to lower body lifts each session while form holds."},
+ {"id":"rep-ranges","title":"Rep ranges","text":"Strength is built best with heavier sets of 1 to 6 reps. Muscle growth happens across a wide range, roughly 6 to 30 reps, as long as sets are taken close to failure. Endurance favours 15 reps and up."},
+ {"id":"rest-periods","title":"Rest between sets","text":"Rest 2 to 5 minutes between heavy compound sets and 1 to 2 minutes for isolation work. Longer rest usually allows more total volume."},
+ {"id":"weekly-volume","title":"Weekly volume","text":"About 10 to 20 hard sets per muscle group per week is a sensible range for muscle growth. Beginners can grow well on the lower end."},
+ {"id":"protein","title":"Protein intake","text":"For people who lift, about 1.6 to 2.2 grams of protein per kilogram of body weight per day supports muscle growth. Spreading it across 3 to 5 meals works well."},
+ {"id":"deload","title":"Deloads","text":"A deload is a lighter week, often cutting volume or load by 40 to 60 percent, used every 4 to 8 weeks or when fatigue builds up and performance stalls."},
+ {"id":"warm-up","title":"Warming up","text":"Do 5 minutes of light cardio, then ramp-up sets of your first lift: for example empty bar, then 40, 60 and 80 percent of the working weight for a few reps each."},
+ {"id":"split-ppl","title":"Push pull legs split","text":"Push day trains chest, shoulders and triceps. Pull day trains back and biceps. Legs day trains quads, hamstrings, glutes and calves. Run it 3 or 6 days a week."},
+ {"id":"split-full-body","title":"Full body split","text":"Training the whole body 3 times a week, for example Monday, Wednesday and Friday, is a strong choice for beginners because each lift gets practised often."},
+ {"id":"split-upper-lower","title":"Upper lower split","text":"Alternate upper body and lower body days, usually 4 days a week, so each muscle group is trained twice a week."},
+ {"id":"fat-loss","title":"Fat loss basics","text":"Fat loss needs a calorie deficit. A moderate deficit of about 300 to 500 kcal per day below maintenance, with high protein and continued lifting, helps keep muscle."},
+ {"id":"muscle-gain","title":"Muscle gain basics","text":"For muscle gain, eat a small surplus of about 200 to 300 kcal above maintenance, train each muscle about twice a week and sleep 7 to 9 hours."},
+ {"id":"sleep","title":"Sleep and recovery","text":"Seven to nine hours of sleep supports recovery, strength and appetite control. Poor sleep reduces training performance."}
+]
