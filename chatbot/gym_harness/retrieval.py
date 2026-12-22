@@ -8,14 +8,25 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from .arabic import normalize
+
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "knowledge"
-_TOKEN = re.compile(r"[a-z0-9]+")
+_TOKEN = re.compile(r"[a-z0-9]+|[\u0621-\u064A]+")
 _STOP = set("a an the and or of to for in on with is are do does how what my i me it be can should much many need needs want get good best".split())
+_STOP |= set("في من علي عن كم كام قد ايه ما هي هو هل كيف ازاي انا يوم كل بعد قبل مع او عايز محتاج احتاج اريد افضل احسن".split())
+
+
+# Arabic prefixes written as part of the word: and-with-the, with-the, for-the, and, with, for...
+_PREFIXES = ("وبال", "ولل", "وال", "بال", "فال", "كال", "لل", "و", "ب", "ل", "ف")
 
 
 def tokenize(text: str) -> list[str]:
     out = []
-    for t in _TOKEN.findall(text.lower()):
+    for t in _TOKEN.findall(normalize(text.lower())):
+        if t in _STOP:
+            continue
+        if len(t) > 4 and t.startswith("ال"):
+            t = t[2:]
         if t in _STOP:
             continue
         if len(t) > 4 and t.endswith("s"):
@@ -49,19 +60,41 @@ class KnowledgeBase:
         if g_file.exists():
             for g in json.loads(g_file.read_text(encoding="utf-8")):
                 self.docs.append(Doc(g["id"], g["title"], g["text"], "guide", g))
+        self._names = {" ".join(tokenize(n.replace("-", " "))): e for e in self.exercises.values()
+                       for n in (e["id"], e["name"], *e["aliases"])}
+        p_file = directory / "plans.json"
+        self.plans: list[dict] = json.loads(p_file.read_text(encoding="utf-8")) if p_file.exists() else []
         self.k1, self.b = k1, b
-        self._tf = []
+        texts = []
         for d in self.docs:
             extra = " ".join(d.data.get("aliases", [])) + " " + d.title
-            self._tf.append(Counter(tokenize(d.text + " " + extra + " " + extra)))
+            texts.append(tokenize(d.text + " " + extra + " " + extra))
+        self._vocab = {t for text in texts for t in text}
+        self._tf = [Counter(self._whole(t) for t in text) for text in texts]
         self._len = [sum(tf.values()) for tf in self._tf]
         self._avg = sum(self._len) / max(len(self._len), 1)
         df = Counter(t for tf in self._tf for t in tf)
         n = len(self.docs)
         self._idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
 
+    def _whole(self, t: str) -> str:
+        """Remove an Arabic prefix, but only when that leaves a word the notes use."""
+        for p in _PREFIXES:
+            rest = tokenize(t[len(p):]) if t.startswith(p) else []
+            if rest and len(rest[0]) > 2 and rest[0] in self._vocab:
+                return rest[0]
+        return t
+
+    def tokens(self, text: str) -> list[str]:
+        return [self._whole(t) for t in tokenize(text)]
+
+    def names_match(self, query: str, doc: Doc) -> bool:
+        """Whether the query shares a word with the note's title or aliases, not only its text."""
+        names = self.tokens(doc.title + " " + " ".join(doc.data.get("aliases", [])))
+        return bool(set(self.tokens(query)) & set(names))
+
     def search(self, query: str, k: int = 3, min_score: float = 1.0) -> list[tuple[Doc, float]]:
-        q = tokenize(query)
+        q = self.tokens(query)
         scored = []
         for i, tf in enumerate(self._tf):
             s = 0.0
@@ -75,12 +108,16 @@ class KnowledgeBase:
         scored.sort(key=lambda x: -x[1])
         return scored[:k]
 
+    def find_exact(self, name: str) -> dict | None:
+        """The exercise with this id, name or alias, in either language. Never guesses."""
+        key = " ".join(tokenize(name.replace("-", " ")))
+        return self._names.get(key) if key else None
+
     def find_exercise(self, name: str) -> dict | None:
         """Exact-ish lookup by id, name or alias, then fall back to search."""
-        key = name.lower().strip()
-        for e in self.exercises.values():
-            if key in (e["id"], e["name"].lower(), *[a.lower() for a in e["aliases"]]):
-                return e
+        exact = self.find_exact(name)
+        if exact:
+            return exact
         hits = [d for d, _ in self.search(name, k=1) if d.kind == "exercise"]
         return hits[0].data if hits else None
 

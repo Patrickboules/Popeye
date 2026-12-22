@@ -143,3 +143,9 @@ def test_default_prompt_matches_popeye_training_format():
         "### System:\nYou are a helpful, bilingual (English / Egyptian Arabic) gym and fitness coach. "
         "Answer clearly, safely, and in the same language and style as the question.\n\n"
         "### User:\nI feel lazy today, any tips?\n\n### Assistant:\n")
+
+
+def test_grounded_policy_leaves_arabic_questions_to_the_model():
+    m = Scripted("محتاج حوالي ٢ جرام لكل كيلو")
+    r = Harness(m).session().send("محتاج بروتين قد ايه")
+    assert r.source == "model" and m.prompts

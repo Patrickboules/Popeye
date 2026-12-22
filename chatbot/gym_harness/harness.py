@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from .adapters import EchoAdapter, GenParams, ModelAdapter
+from .arabic import is_arabic
 from .prompt import DEFAULT_SYSTEM, TOOL_INSTRUCTIONS, build_prompt
 from .retrieval import KnowledgeBase
 from .router import route
@@ -131,7 +132,7 @@ class ChatSession:
             hits = self.h.kb.search(user, k=cfg.retrieval_k)
             res.references = [f"[{d.title}] {d.text}" for d, _ in hits]
 
-        reply = self._grounded_reply(res, hits, safety) if cfg.answer_policy == "grounded" else ""
+        reply = self._grounded_reply(user, res, hits, safety) if cfg.answer_policy == "grounded" else ""
         if reply:
             return self._final(user, reply, res, safety, t0)
 
@@ -201,7 +202,7 @@ class ChatSession:
         res.reply = reply
         return self._finish(user, res, t0)
 
-    def _grounded_reply(self, res: TurnResult, hits, safety) -> str:
+    def _grounded_reply(self, user: str, res: TurnResult, hits, safety) -> str:
         """Answer straight from tools or the knowledge base when they cover the question."""
         done = [t for t in res.tools if t.get("result")]
         if done:
@@ -214,7 +215,9 @@ class ChatSession:
         # Injury or medical context needs a tailored answer, not a generic library entry.
         if safety.action == "caution":
             return ""
-        if hits and hits[0][1] >= self.h.cfg.grounded_min_score:
+        # The notes are in English, and a match on everyday words alone isn't an answer.
+        if (hits and hits[0][1] >= self.h.cfg.grounded_min_score and not is_arabic(user)
+                and self.h.kb.names_match(user, hits[0][0])):
             doc = hits[0][0]
             res.source = "knowledge"
             if doc.kind == "exercise":
