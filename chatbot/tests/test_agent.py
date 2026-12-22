@@ -19,7 +19,7 @@ class AgentModel:
     def chat_template(self, messages, tools=None):
         self.seen.append([dict(m) for m in messages])
         self.tools.append(tools)
-        return "prompt"
+        return "\n".join(str(x) for x in messages)
 
     def generate(self, prompt, params):
         return self.replies.pop(0)
@@ -82,7 +82,7 @@ def test_history_keeps_only_the_configured_number_of_turns():
     m, s = start("a", "b", "c", max_history_turns=1)
     for t in ("one", "two", "three"):
         s.send(t)
-    assert [x["content"] for x in m.seen[2][1:]] == ["two", "b", "three"]
+    assert [x["content"].split("\n")[0] for x in m.seen[2][1:]] == ["two", "b", "three"]
 
 
 def test_endless_tool_calls_stop_and_leak_no_markup():
@@ -127,3 +127,79 @@ def test_emergencies_never_reach_the_model():
 def test_agent_needs_a_model_with_a_chat_template():
     with pytest.raises(ValueError, match="chat template"):
         Harness(EchoAdapter(), config_for("qwen")[1])
+
+
+LOG = call("log_workout", exercise="squat", sets="3", reps="5", weight="100")
+
+
+@pytest.mark.parametrize("claim", ["Saved: squats 3x5.", "I've logged your workout!", "تم تسجيل التمرين.", "سجلت التمرين يا بطل"])
+def test_a_false_saved_claim_is_sent_back_and_fixed(claim):
+    m, s = start(claim, LOG, "Saved, 3x5 at 100 kg.")
+    r = s.send("I squatted 100kg 3x5")
+    assert r.reply == "Saved, 3x5 at 100 kg." and "3x5" in s.h.tools.workout_history()
+    m.replies.append("ok")
+    s.send("next")
+    assert claim not in str(m.seen[-1])
+
+
+def test_a_repeated_false_claim_is_corrected_for_the_user():
+    _, s = start("Saved!", "Saved!")
+    assert "nothing was saved" in s.send("I squatted 100kg 3x5").reply.lower()
+
+
+@pytest.mark.parametrize("reply", ["Do you want it saved?", "It's not saved yet.", "تحب أحفظه؟", "لسه مش متسجل"])
+def test_talking_about_saving_is_not_a_claim(reply):
+    m, s = start(reply)
+    assert s.send("x").reply == reply and len(m.seen) == 1
+
+
+def test_confirming_an_earlier_save_is_fine():
+    m, s = start(LOG, "Saved.", "Yes, it's saved.")
+    s.send("squat 100 3x5")
+    assert s.send("did you save it?").reply == "Yes, it's saved."
+
+
+@pytest.mark.parametrize("q", ["محتاج بروتين قد ايه في اليوم؟", "كم أحتاج من البروتين؟", "how much protein do I need?"])
+def test_matching_notes_are_shown_to_the_model(q):
+    m, s = start("ok")
+    r = s.send(q)
+    assert "1.6 to 2.2" in m.seen[0][0]["content"] and r.references[0].startswith("[Protein intake]")
+
+
+def test_unrelated_message_gets_no_notes():
+    m, s = start("hey")
+    s.send("hello, how are you?")
+    assert "Notes that may help" not in m.seen[0][0]["content"]
+
+
+@pytest.mark.parametrize("text,language", [
+    ("I squatted 100kg today", "English"), ("what about بنش برس?", "English"),
+    ("عايز جدول تمرين", "Egyptian Arabic"), ("طب خليها ٤ أيام", "Egyptian Arabic"), ("ازاي العب squat", "Egyptian Arabic"),
+    ("كيف أؤدي تمرين القرفصاء بشكل صحيح؟", "Standard Arabic"), ("ما هي أفضل التمارين للصدر؟", "Standard Arabic"),
+])
+def test_model_is_told_which_language_to_use(text, language):
+    m, s = start("ok", "ok")
+    s.send(text)
+    assert m.seen[0][-1]["content"].endswith(f"Reply in {language}.)")
+    s.send("thanks")
+    assert "Reply in" not in str(m.seen[1][1:-1])
+
+
+@pytest.mark.parametrize("text", ["my knee hurts when I squat, what can I do instead?", "ركبتي بتوجعني في السكوات اعمل ايه"])
+def test_injury_question_comes_with_exercises_to_avoid_and_try(text):
+    m, s = start("ok")
+    s.send(text)
+    system = m.seen[0][0]["content"]
+    avoid, gentler = system.split("Often bother a sore knee: ")[1].split("Usually easier on it: ")
+    gentler = gentler.split("\n")[0]
+    for name in ("Walking lunge", "Bulgarian split squat", "Leg extension", "Leg press"):
+        assert name in avoid and name not in gentler
+    assert "Barbell hip thrust" in gentler and "Leg curl" in gentler
+
+
+def test_model_is_reminded_to_stay_on_topic_with_every_message():
+    m, s = start("I only help with fitness.", "ok")
+    s.send("who won the world war?")
+    assert "not about" in m.seen[0][-1]["content"] and "fitness" in m.seen[0][-1]["content"]
+    s.send("ok, how do I squat?")
+    assert [x["content"] for x in m.seen[1][1:3]] == ["who won the world war?", "I only help with fitness."]

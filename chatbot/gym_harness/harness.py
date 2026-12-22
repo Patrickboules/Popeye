@@ -5,10 +5,11 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .adapters import EchoAdapter, GenParams, ModelAdapter
-from .arabic import is_arabic
+from .arabic import is_arabic, language_of, normalize
+from .plans import before_typed_plan, check_plan, drop_repeats, format_plan, injury_note, parse_plan, show_plan, typed_plan
 from .prompt import DEFAULT_SYSTEM, TOOL_INSTRUCTIONS, build_prompt
 from .retrieval import KnowledgeBase
 from .router import route
@@ -16,6 +17,19 @@ from .safety import check_input, check_output
 from .tools import Toolbox, WorkoutStore, parse_function_calls, parse_tool_calls
 
 log = logging.getLogger("gym_harness")
+
+PRIVATE = {"self_harm", "eating_disorder", "emergency"}  # never written to the chat tables or the trace
+
+PLAN_EDITS = {"draft_plan", "swap_exercise", "add_exercise", "remove_exercise"}  # their result is always shown
+SAVING_TOOLS = {"log_workout", "save_plan", "save_profile", "restore_plan"}
+_SAVED = re.compile(r"\b(saved|logged|recorded)\b|(?<!\w)(تم (تسجيل|حفظ)|سجلت|حفظت|اتسجل|اتحفظ)", re.I)
+_NOT_A_CLAIM = re.compile(r"[?؟]|\b(not|nothing|isn't|wasn't|haven't|once|if|when)\b|(?<!\w)(مش|لم|لسه|لو|لما)(?!\w)", re.I)
+
+
+def claims_saved(reply: str) -> bool:
+    """Whether the reply tells the user that something was saved."""
+    parts = re.findall(r"[^.!?؟\n]+[.!?؟]?", normalize(reply))
+    return any(_SAVED.search(p) and not _NOT_A_CLAIM.search(p) for p in parts)
 
 
 @dataclass
@@ -31,7 +45,8 @@ class HarnessConfig:
     grounded_min_score: float = 4.5    # BM25 score a knowledge hit needs to answer directly
     allow_model_tool_calls: bool = False  # Popeye was not trained to emit <tool> calls
     max_tool_rounds: int = 2
-    agent_tool_rounds: int = 4
+    agent_tool_rounds: int = 6
+    max_prompt_tokens: int = 6000      # agent policy: the oldest chat is dropped above this
     retrieval_k: int = 2
     # Popeye was fine-tuned on single-turn examples with nothing between the system prompt and
     # the question, so by default the model sees only that. Turn these on for a model that
@@ -66,15 +81,18 @@ class Harness:
         self.kb = kb or KnowledgeBase()
         self.tools = Toolbox(self.kb, store or WorkoutStore(":memory:"))
 
-    def session(self, user_id: str = "default") -> "ChatSession":
-        return ChatSession(self, user_id)
+    def session(self, user_id: str = "default", session_id: str | None = None) -> "ChatSession":
+        """A chat. With a ``session_id`` it is saved, and continues where it left off."""
+        return ChatSession(self, user_id, session_id)
 
 
 class ChatSession:
-    def __init__(self, harness: Harness, user_id: str = "default"):
-        self.h, self.user_id = harness, user_id
-        self.history: list[dict] = []
-        self.turns: list[list[dict]] = []  # agent policy: every message of each turn, tool calls included
+    def __init__(self, harness: Harness, user_id: str = "default", session_id: str | None = None):
+        self.h, self.user_id, self.session_id = harness, user_id, session_id
+        saved = harness.tools.store.messages(user_id, session_id) if session_id else []
+        self.history: list[dict] = [{"role": r, "content": m[k]} for m in saved
+                                    for r, k in (("user", "user"), ("assistant", "reply"))]
+        self.turns: list[list[dict]] = [m["turn"] for m in saved]  # agent policy: every message of each turn, tool calls included
 
     # -- helpers --
     def _system(self) -> str:
@@ -161,30 +179,128 @@ class ChatSession:
             reply = "Sorry, I didn't catch that. Could you rephrase?"
         return self._final(user, reply, res, safety, t0)
 
+    def _false_claim(self, reply: str, res: TurnResult) -> bool:
+        """Says something was saved when no saving tool worked in this turn or earlier in the chat."""
+        if not claims_saved(reply):
+            return False
+        if any(t["name"] in SAVING_TOOLS and not t["result"].startswith("Error") for t in res.tools):
+            return False
+        asked = re.search(r"\b(did|is|was|have) (you|it|that|my)\b|(?<!\w)(هل|اتحفظ|اتسجل|سجلت|حفظت)", normalize(self._asked), re.I)
+        earlier = any(c["function"]["name"] in SAVING_TOOLS for t in self.turns for m in t for c in m.get("tool_calls", []))
+        return not (asked and earlier)
+
+    def _check_typed_plan(self, reply: str, res: TurnResult) -> tuple[list[str], str]:
+        """Check a plan the model typed itself. A good one becomes the draft, shown through {plan}."""
+        found = typed_plan(reply)
+        if not found:
+            return [], reply
+        text, marked = found
+        store, asked = self.h.tools.store, next((t["args"] for t in res.tools if t["name"] in ("find_plans", "draft_plan")), {})
+        profile = store.profile(self.user_id)
+        days = re.search(r"\d+", str(asked.get("days", "")))
+        errors, _, sessions = check_plan(text, int(days[0]) if days else len(parse_plan(text)[0]),
+                                         asked.get("equipment") or profile.get("equipment") or "full gym",
+                                         profile.get("injuries", ""), self.h.kb)
+        if errors:
+            return errors, reply
+        store.set_draft(self.user_id, sessions)
+        return [], marked
+
+    def _count(self, prompt: str) -> int:
+        count = getattr(self.h.model, "count_tokens", None)
+        return count(prompt) if count else len(prompt) // 3
+
+    def _saved_context(self) -> str:
+        """What the model should always know, however long the chat gets."""
+        store = self.h.tools.store
+        profile, draft, plans = store.profile(self.user_id), store.draft(self.user_id), store.plans(self.user_id)
+        out = ""
+        if profile:
+            out += "\n\nAbout the user: " + "; ".join(f"{k}: {v}" for k, v in profile.items())
+        if plans:
+            out += "\n\nThe user's saved plan:\n" + format_plan(plans[0])
+        if draft:
+            out += "\n\nDraft plan, checked but not saved:\n" + format_plan(draft)
+        return out
+
+    def _place_plan(self, user: str, reply: str, res: TurnResult) -> str:
+        """Put the checked plan where the model wrote {plan}, so the user sees exactly what was checked."""
+        store, plan = self.h.tools.store, None
+        used = [t["name"] for t in res.tools if not t["result"].startswith(("Error", "Plan rejected", "No plan"))]
+        if "draft_plan" in used:
+            plan = store.draft(self.user_id)
+        if not plan and ({*PLAN_EDITS, "get_plan", "restore_plan"} & set(used) or "{plan}" in reply):
+            plan = store.draft(self.user_id) or next(iter(store.plans(self.user_id)), None)
+        if not plan:
+            return reply.replace("{plan}", "").strip()
+        table = show_plan(plan, is_arabic(user))
+        if "{plan}" in reply:
+            reply = drop_repeats(reply, plan)
+            return re.sub(r"\n{3,}", "\n\n", reply.replace("{plan}", f"\n\n{table}\n\n", 1).replace("{plan}", "")).strip()
+        return f"{reply}\n\n{table}" if PLAN_EDITS & set(used) else reply
+
     def _agent(self, user: str, res: TurnResult, safety, t0) -> TurnResult:
         """The model picks the tools, reads their results and writes the reply."""
         cfg = self.h.cfg
-        system = cfg.system_prompt
+        self._asked = user
+        system = cfg.system_prompt + self._saved_context()
+        notes = [d for d, _ in self.h.kb.search(user, k=cfg.retrieval_k + 1) if self.h.kb.names_match(user, d)]
+        if notes:
+            res.references = [f"[{d.title}] {d.text}" for d in notes]
+            system += ("\n\nNotes that may help with this message. Use their facts and exact numbers if they fit, "
+                       "and ignore them if they don't:\n" + "\n".join(res.references))
         if safety.action == "caution":
             system += ("\n\nThe user mentioned an injury or medical condition. Answer their question with safe, "
                        "gentle options, don't diagnose, and tell them in your own words when to see a doctor or "
-                       f"physiotherapist. Guidance: {safety.message}")
+                       f"physiotherapist. Keep it to a few sentences. Guidance: {safety.message}\n{injury_note(user, self.h.kb)}")
         turn = [{"role": "user", "content": user}]
+        # The language goes next to the message: small models follow it there, and miss it further up.
+        shown = {"role": "user", "content": f"{user}\n\n(If this is not about fitness, food, health or this chat, "
+                 f"don't answer it; say you only help with fitness. Reply in {language_of(user)}.)"}
+        correction: list[dict] = []  # shown to the model once, never kept in the chat
         past = self.turns[-cfg.max_history_turns:] if cfg.max_history_turns else []
         for i in range(cfg.agent_tool_rounds + 1):
             # The last round offers no tools, so the model has to answer.
             tools = self.h.tools.schemas() if i < cfg.agent_tool_rounds else None
             while True:
-                msgs = [{"role": "system", "content": system}, *(m for t in past for m in t), *turn]
+                msgs = [{"role": "system", "content": system}, *(m for t in past for m in t), shown, *turn[1:], *correction]
                 res.prompt = self.h.model.chat_template(msgs, tools=tools)
-                if len(res.prompt) <= cfg.max_prompt_chars or not past:
+                if self._count(res.prompt) <= cfg.max_prompt_tokens or not past:
                     break
                 past = past[1:]  # drop the oldest turn
-            raw = self.h.model.generate(res.prompt, cfg.gen)
+            if any("{plan}" in t["result"] for t in res.tools):
+                # The checked plan is ready. If the model starts typing it out again, put {plan} there
+                # and let it carry on after it; retyping took over a minute.
+                raw = self.h.model.generate(res.prompt, replace(cfg.gen, stop=[*cfg.gen.stop, " | "]))
+                intro = before_typed_plan(raw, self.h.kb)
+                if intro is not None:
+                    intro += "\n\n{plan}\n\n"
+                    rest = self.h.model.generate(res.prompt + intro, replace(cfg.gen, max_new_tokens=150, stop=[" | "]))
+                    again = before_typed_plan(rest, self.h.kb)
+                    rest = rest if again is None else again
+                    raw = intro + (rest.strip() or ("تحب أحفظهولك؟" if is_arabic(user) else "Want me to save it?"))
+            else:
+                raw = self.h.model.generate(res.prompt, cfg.gen)
             reply = re.sub(r"<tool_call>.*?(</tool_call>|$)", "", raw, flags=re.S).strip()
             calls = parse_function_calls(raw) if tools else []
             if not calls:
+                if tools and not correction and self._false_claim(reply, res):
+                    correction = [{"role": "assistant", "content": reply},
+                                  {"role": "user", "content": "(Automatic check) You said something was saved, but no tool was "
+                                   "called, so nothing was. Call the right tool now if the user wanted it saved. Otherwise "
+                                   "answer the user again without saying it was saved. Don't mention this check."}]
+                    continue
+                problems, reply = self._check_typed_plan(reply, res)
+                if problems and tools and not correction:
+                    correction = [{"role": "assistant", "content": raw}, {"role": "user", "content":
+                                  "(Automatic check) That plan has problems. Fix all of them and call draft_plan. Don't mention "
+                                  "this check:\n- " + "\n- ".join(problems)}]
+                    continue
+                if problems:
+                    reply += "\n\n" + ("تنبيه: الجدول ده معداش المراجعة: " if is_arabic(user)
+                                       else "Note: this plan didn't pass the checks: ") + "; ".join(problems)
                 break
+            correction = correction[:0] if any(c["name"] in SAVING_TOOLS for c in calls) else correction
             turn.append({"role": "assistant", "content": reply,
                          "tool_calls": [{"function": {"name": c["name"], "arguments": c["args"]}} for c in calls]})
             for c in calls:
@@ -194,12 +310,15 @@ class ChatSession:
                 if c["name"] == "search_notes" and out.startswith("["):
                     res.references += out.split("\n")
         reply = reply or "Sorry, I didn't catch that. Could you rephrase?"
+        if self._false_claim(reply, res):
+            reply += "\n\n" + ("تنبيه: مفيش حاجة اتحفظت. جرب تبعتها تاني." if is_arabic(user)
+                               else "Correction: nothing was saved. Please try sending it again.")
         self.turns.append(turn)
         out_check = check_output(reply)
         if out_check.action == "block":
             res.safety, res.source, reply = out_check.category, "safety", out_check.message
-        turn.append({"role": "assistant", "content": reply})
-        res.reply = reply
+        turn.append({"role": "assistant", "content": reply})  # with {plan}, not the whole table again
+        res.reply = self._place_plan(user, reply, res) if out_check.action != "block" else reply
         return self._finish(user, res, t0)
 
     def _grounded_reply(self, user: str, res: TurnResult, hits, safety) -> str:
@@ -221,7 +340,7 @@ class ChatSession:
             doc = hits[0][0]
             res.source = "knowledge"
             if doc.kind == "exercise":
-                return self.h.tools.exercise_info(doc.id)
+                return self.h.tools.exercise_info(doc.id).split(" In Arabic call it")[0]
             return doc.text
         return ""
 
@@ -239,6 +358,11 @@ class ChatSession:
     def _finish(self, user: str, res: TurnResult, t0: float) -> TurnResult:
         res.latency_s = round(time.time() - t0, 3)
         self.history += [{"role": "user", "content": user}, {"role": "assistant", "content": res.reply}]
+        if res.safety in PRIVATE:
+            return res
+        if self.session_id:
+            turn = self.turns[-1] if res.source == "model" and self.turns else self.history[-2:]
+            self.h.tools.store.add_message(self.user_id, self.session_id, user, res.reply, turn)
         if self.h.cfg.trace_file:
             with open(self.h.cfg.trace_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": time.time(), "user_id": self.user_id, "user": user, "reply": res.reply,
