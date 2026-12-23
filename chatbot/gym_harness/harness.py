@@ -324,6 +324,7 @@ class ChatSession:
         plain = shown
         if popeye_can_write:
             shown = {"role": "user", "content": shown["content"] + popeye.REMINDER}
+        coaching = popeye_can_write and popeye.is_coaching(user, self.h.kb)
         searched, stuck = [], False  # searches made for this message, and whether one was repeated
         sent_back = 0  # hand-offs returned to Qwen to fix the context
         correction: list[dict] = []  # shown to the model once, never kept in the chat
@@ -331,9 +332,11 @@ class ChatSession:
         for i in range(cfg.agent_tool_rounds + 1):
             # The last round offers no tools, so the model has to answer.
             tools = self.h.tools.schemas() if i < cfg.agent_tool_rounds else None
+            if tools and coaching:  # fewer tool descriptions to read makes each step faster
+                tools = [t for t in tools if t["function"]["name"] in popeye.READING_TOOLS]
             if tools and stuck:
                 tools = [t for t in tools if t["function"]["name"] not in popeye.READING_TOOLS]
-            if tools and popeye_can_write:
+            if tools is not None and popeye_can_write:
                 tools.append(popeye.TOOL)
             while True:
                 msgs = [{"role": "system", "content": system}, *(m for t in past for m in t), shown, *turn[1:], *correction]
@@ -403,7 +406,7 @@ class ChatSession:
                     else:
                         out = self.h.tools.call_text(c["name"], c["args"], self.user_id)
                         if looking and c["name"] == "find_exercises":
-                            out = "\n".join(out.split("\n")[:6])  # Qwen copies what it sees, so a long list is slow and buries the writer
+                            out = "\n".join(out.split("\n")[:4])  # Qwen copies what it sees, so a long list is slow and buries the writer
                         if looking:
                             searched.append((c["name"], c["args"]))
                             out += popeye.AFTER_READING
@@ -472,7 +475,7 @@ class ChatSession:
         if self.h.cfg.trace_file:
             with open(self.h.cfg.trace_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": time.time(), "user_id": self.user_id, "user": user, "reply": res.reply,
-                                    "safety": res.safety, "source": res.source, "tools": res.tools, "refs": res.references,
+                                    "safety": res.safety, "source": res.source, "tools": res.tools, "refs": res.references, "warning": res.warning,
                                     "latency_s": res.latency_s}) + "\n")
         log.info("turn safety=%s tools=%s %.2fs", res.safety, [t["name"] for t in res.tools], res.latency_s)
         return res

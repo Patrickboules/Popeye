@@ -20,7 +20,7 @@ TOOL = {"type": "function", "function": {
                    "user's own language, with details from earlier messages; never add a detail the user didn't give."
                    " context: the facts for the answer, written by you from "
                    "what you just read with find_exercises, exercise_info or search_notes. One fact per line. For exercises write "
-                   "'- Name: main muscle + helpers (equipment)' with the exact library name; pick the best 3 to 6, never the whole list, when the user wants "
+                   "'- Name: main muscle + helpers (equipment)' with the exact library name; pick the best 3 or 4, never more, when the user wants "
                    "exercises for a muscle. For how to do one exercise add its steps, in the user's language. Add lines from the "
                    "notes when they help, such as sets, rest or building muscle.",
     "parameters": {"type": "object", "properties": {"question": {"type": "string"}, "context": {"type": "string"}},
@@ -157,8 +157,8 @@ def problem_with_context(context: str, kb: KnowledgeBase, question: str, read: b
         named = _muscles_in(re.split(r"[+(]", facts)[0])
         if named and not set(named) & {_GROUP_OF.get(m, m) for m in e["muscles"]}:
             why.append(f"{e['name']} trains {', '.join(e['muscles'])}, not {', '.join(named)}")
-    if len(found) > 6:
-        why.append(f"{len(found)} exercises is too many; keep the best ones, at most 6")
+    if len(found) > 4:
+        why.append(f"{len(found)} exercises is too many; keep the best ones, at most 4")
     off = _off_target(found, question, kb)
     if off:
         why.append("the question is about another muscle than " + ", ".join(f"{e['name']} ({e['muscles'][0]})" for e in off))
@@ -187,7 +187,9 @@ def facts_for(question: str, kb: KnowledgeBase) -> str:
 
 def is_coaching(question: str, kb: KnowledgeBase) -> bool:
     """Whether the message names a muscle or an exercise, so the small model should answer it."""
-    if re.search(r"\bplans?\b|\bprogram|\broutine|\bsplit\b|\blog(ged)?\b|\bPR\b|\bmax\b|\d+ ?(kg|lbs?|كيلو)|جدول|برنامج|سجل|لعبت", normalize(question), re.I):
+    if re.search(r"\bplans?\b|\bprogram|\broutine|\bsplit\b|\blog(ged)?\b|\bPR\b|\bmax\b|\d+ ?(kg|lbs?|كيلو)|جدول|برنامج|سجل|لعبت"
+                 r"|\b(swap|replace|remove|add|change|save|delete)\b|\b(squatted|benched|deadlifted|pressed|did)\b|\bsets? of\b|\d ?x ?\d"
+                 r"|(?<!\w)(بدل|شيل|امسح|ضيف|زود|غير|احفظ|عملت|شلت)", normalize(question), re.I):
         return False
     return bool(_asked_groups(question) or exercises_in(question, kb))
 

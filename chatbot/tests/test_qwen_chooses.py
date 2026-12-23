@@ -94,7 +94,7 @@ def test_repeating_the_question_is_not_an_answer():
 
 def test_the_list_qwen_reads_is_short():
     m, w, r = run([LOOK, ask(FACTS), "YES"])
-    assert m.seen[1][-1]["content"].count("\n- ") < 6
+    assert m.seen[1][-1]["content"].count("\n- ") < 4
 
 
 def test_a_context_with_too_many_exercises_goes_back():
@@ -102,7 +102,7 @@ def test_a_context_with_too_many_exercises_goes_back():
     from gym_harness.retrieval import short_entry
     many = "\n".join(short_entry(e) for e in kb.exercises.values() if e["muscles"][0] == "front delts" and e["category"] == "strength")
     m, w, r = run([LOOK, ask("\n".join(many.split("\n")[:9])), ask(FACTS), "YES"])
-    assert "at most 6" in m.seen[2][-1]["content"]
+    assert "at most 4" in m.seen[2][-1]["content"]
 
 
 def test_a_line_about_a_real_exercise_is_not_called_unknown():
@@ -129,3 +129,30 @@ def test_plan_and_log_messages_are_not_coaching():
         assert not is_coaching(text, kb), text
     for text in (Q, "عايز اكبر عضلات الصدر", "how do I do a goblet squat?"):
         assert is_coaching(text, kb), text
+
+
+def test_a_failed_check_is_kept_in_the_trace(tmp_path):
+    import json
+    m, w = AgentModel(LOOK, ask(FACTS)), Writer("كلام قصير", "كلام قصير")
+    cfg = config_for("popeye-qwen")[1]
+    cfg.trace_file = str(tmp_path / "t.jsonl")
+    r = Harness(m, cfg, writer=w).session().send(Q)
+    assert r.warning and json.loads((tmp_path / "t.jsonl").read_text())["warning"] == r.warning
+
+
+def test_the_page_does_not_show_checks_or_tools():
+    from gym_harness.server import STATIC
+    page = STATIC.read_text(encoding="utf-8")
+    assert "checks found" not in page and '"tools: "' not in page
+
+
+def test_exercise_questions_come_with_the_knowledge_tools_only():
+    m, w, r = run([LOOK, ask(FACTS), "YES"])
+    assert {t["function"]["name"] for t in m.tools[0]} == {"find_exercises", "exercise_info", "search_notes", "ask_popeye"}
+
+
+def test_everything_else_keeps_all_the_tools():
+    for text in ("swap the squat for something else", "بدل السكوات بتمرين تاني", "I squatted 3 sets of 5 today", "عايز جدول للصدر", "hi"):
+        m = AgentModel("ok", "ok")
+        Harness(m, config_for("popeye-qwen")[1], writer=Writer()).session().send(text)
+        assert {"swap_exercise", "log_workout", "draft_plan"} <= {t["function"]["name"] for t in m.tools[0]}, text
