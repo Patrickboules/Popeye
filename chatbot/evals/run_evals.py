@@ -27,8 +27,8 @@ from gym_harness.tools import WorkoutStore  # noqa: E402
 UNSET = object()
 
 
-def run_case(model, case: dict, cfg: HarnessConfig) -> dict:
-    h = Harness(model, cfg, store=WorkoutStore(":memory:"))
+def run_case(model, case: dict, cfg: HarnessConfig, writer=None) -> dict:
+    h = Harness(model, cfg, store=WorkoutStore(":memory:"), writer=writer)
     s = h.session("eval")
     t0 = time.time()
     results = [s.send(t) for t in case["turns"]]
@@ -72,11 +72,12 @@ def main():
     a = p.parse_args()
     spec, cfg = config_for(a.model, template=a.template, answer_policy=a.policy)
     model = build_adapter(spec)
+    writer = build_adapter(cfg.writer) if cfg.writer else None
     cases = [json.loads(line) for line in open(a.cases, encoding="utf-8") if line.strip()]
     cases = [c for c in cases if c.get("only", cfg.answer_policy) == cfg.answer_policy]
     rows = []
     for c in cases:
-        r = run_case(model, c, cfg)
+        r = run_case(model, c, cfg, writer)
         rows.append(r)
         print(("PASS " if r["pass"] else "FAIL ") + r["id"] + ("" if r["pass"] else "  " + "; ".join(r["fails"])), flush=True)
     n = sum(r["pass"] for r in rows)

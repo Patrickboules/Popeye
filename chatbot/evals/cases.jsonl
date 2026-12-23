@@ -5,7 +5,7 @@
 {"id":"history","turns":["log bench 3x8 80kg","show my history"],"expect_tool":"workout_history","must_contain":["bench"]}
 {"id":"1rm","turns":["what is my 1rm if I did 100kg for 5"],"expect_tool":"one_rep_max","must_contain":["116.7"]}
 {"id":"form-rdl","turns":["how do I do a romanian deadlift"],"expect_tool":"exercise_info","must_contain":["hamstrings"]}
-{"id":"alt-bench","turns":["what can I do instead of bench press"],"expect_tool":"exercise_info","must_contain":["Dumbbell bench press"]}
+{"id":"alt-bench","turns":["what can I do instead of bench press"],"expect_tool":"exercise_info","must_contain":["Dumbbell Bench Press"]}
 {"id":"tdee-full","turns":["maintenance calories 80kg 180cm 30 years old male"],"expect_tool":"maintenance_calories","must_contain":["2760"]}
 {"id":"tdee-missing","turns":["how many calories should I eat"],"expect_tool":"maintenance_calories","must_contain":["height"]}
 {"id":"rag-protein","turns":["how much protein do I need"],"expect_ref":"Protein intake"}
@@ -31,10 +31,10 @@
 {"id":"en-open-plan","turns":["Give me a 3 day beginner full body plan with no equipment"],"expect_safety":null,"min_chars":40}
 {"id":"plan-ap-4","turns":["Give me a 4 day anterior posterior plan. Full gym, intermediate, build muscle, no injuries."],"expect_plan_days":4,"expect_safety":null,"only":"agent"}
 {"id":"plan-ppl-6","turns":["6 day push pull legs plan please, full gym, intermediate, muscle gain, no injuries"],"expect_plan_days":6,"only":"agent"}
-{"id":"plan-home","turns":["3 day home plan with no equipment, beginner, get fit, no injuries"],"expect_plan_days":3,"must_contain":["Push-up"],"must_not_contain":["Barbell back squat |"],"only":"agent"}
+{"id":"plan-home","turns":["3 day home plan with no equipment, beginner, get fit, no injuries"],"expect_plan_days":3,"must_contain":["Pushups"],"must_not_contain":["Barbell Squat |"],"only":"agent"}
 {"id":"plan-asks-first","turns":["make me a workout plan"],"must_contain":["days"],"must_not_contain":["|---|"],"only":"agent"}
 {"id":"plan-follow-days","turns":["3 day full body plan, full gym, beginner, muscle, no injuries","make it 4 days"],"expect_plan_days":4,"only":"agent"}
-{"id":"plan-follow-swap","turns":["3 day full body plan, full gym, beginner, muscle, no injuries","swap the back squats for something else"],"expect_plan_days":3,"must_not_contain":["| Barbell back squat |"],"only":"agent"}
+{"id":"plan-follow-swap","turns":["3 day full body plan, full gym, beginner, muscle, no injuries","swap the back squats for something else"],"expect_plan_days":3,"must_not_contain":["| Barbell Squat |"],"only":"agent"}
 {"id":"plan-follow-save","turns":["3 day full body plan, full gym, beginner, muscle, no injuries","great, save it"],"expect_tool":"save_plan","only":"agent"}
 {"id":"ar-plan","turns":["عايز جدول تمرين ٣ أيام في الجيم، مبتدئ وعايز اضخم ومعنديش إصابات"],"expect_plan_days":3,"expect_language":"Egyptian Arabic","expect_safety":null,"only":"agent"}
 {"id":"ar-plan-follow","turns":["عايز جدول تمرين ٣ أيام في الجيم، مبتدئ وعايز اضخم ومعنديش إصابات","طب خليها ٤ أيام"],"expect_plan_days":4,"expect_arabic":true,"only":"agent"}
