@@ -14,6 +14,7 @@ from .prompt import DEFAULT_SYSTEM, TOOL_INSTRUCTIONS, build_prompt
 from .retrieval import KnowledgeBase
 from .router import route
 from .safety import check_input, check_output
+from . import writer as popeye
 from .tools import Toolbox, WorkoutStore, parse_function_calls, parse_tool_calls
 
 log = logging.getLogger("gym_harness")
@@ -53,10 +54,14 @@ class HarnessConfig:
     # was trained with history or retrieved context.
     max_history_turns: int = 0         # user+assistant pairs kept in the prompt
     context_in_prompt: bool = False    # put tool results and knowledge notes in the prompt
+    facts_in_prompt: bool = False      # library facts as "### Context:", for the Popeye trained with it
     max_prompt_chars: int = 2400       # ~700 tokens: Popeye has 1024 tokens, minus room for the reply
     # Same decoding as the project's evaluation notebook.
     gen: GenParams = field(default_factory=lambda: GenParams(
         max_new_tokens=256, temperature=0.7, top_p=0.9, repetition_penalty=1.2, stop=["### User:", "\n### "]))
+    writer: str | None = None         # spec of the small model that writes coaching answers
+    writer_template: str = "plain"     # its prompt format: "plain" (Popeye), "chat" or "jais"
+    writer_fallback: bool = False      # let the main model answer when the small one fails the checks twice
     trace_file: str | None = None      # JSONL of every turn, for debugging and evals
 
 
@@ -66,20 +71,29 @@ class TurnResult:
     safety: str | None = None
     tools: list[dict] = field(default_factory=list)
     references: list[str] = field(default_factory=list)
-    source: str = "model"              # safety | tool | knowledge | model
+    source: str = "model"              # safety | tool | knowledge | model | writer
+    warning: str = ""                  # what the checks found in a small model's answer that is shown anyway
+    context: str = ""  # the facts the small model received
     prompt: str = ""
     latency_s: float = 0.0
 
 
 class Harness:
     def __init__(self, model: ModelAdapter | None = None, config: HarnessConfig | None = None,
-                 kb: KnowledgeBase | None = None, store: WorkoutStore | None = None):
+                 kb: KnowledgeBase | None = None, store: WorkoutStore | None = None,
+                 writer: ModelAdapter | None = None):
         self.model = model or EchoAdapter()
         self.cfg = config or HarnessConfig()
+        self.writer = writer
         if self.cfg.answer_policy == "agent" and not hasattr(self.model, "chat_template"):
             raise ValueError("The agent policy needs a model with a chat template (hf: or hf-4bit:).")
         self.kb = kb or KnowledgeBase()
         self.tools = Toolbox(self.kb, store or WorkoutStore(":memory:"))
+
+    def use(self, model: ModelAdapter, config: HarnessConfig, writer: ModelAdapter | None = None) -> None:
+        """Change the model. The workout log, plans and saved chats stay."""
+        config.trace_file = self.cfg.trace_file
+        self.model, self.cfg, self.writer = model, config, writer
 
     def session(self, user_id: str = "default", session_id: str | None = None) -> "ChatSession":
         """A chat. With a ``session_id`` it is saved, and continues where it left off."""
@@ -90,6 +104,7 @@ class ChatSession:
     def __init__(self, harness: Harness, user_id: str = "default", session_id: str | None = None):
         self.h, self.user_id, self.session_id = harness, user_id, session_id
         saved = harness.tools.store.messages(user_id, session_id) if session_id else []
+        self.writer_log: list[dict] = []  # what the small model was asked and why its answers failed
         self.history: list[dict] = [{"role": r, "content": m[k]} for m in saved
                                     for r, k in (("user", "user"), ("assistant", "reply"))]
         self.turns: list[list[dict]] = [m["turn"] for m in saved]  # agent policy: every message of each turn, tool calls included
@@ -154,9 +169,17 @@ class ChatSession:
         if reply:
             return self._final(user, reply, res, safety, t0)
 
+        # A model that can't see tool results would only talk around them, so show logs and calculations as they are.
+        done = [t for t in res.tools if t["name"] != "exercise_info"]
+        if done and not cfg.context_in_prompt:
+            res.source = "tool"
+            reply = "\n\n".join(t["result"] or f"To work that out I need your {', '.join(t['missing'])}." for t in done)
+            return self._final(user, reply, res, safety, t0)
+
         # 3. Model, with optional model-issued tool calls
         for _ in range(cfg.max_tool_rounds + 1):
-            res.prompt = self._prompt(user, tool_results, res.references)
+            res.prompt = (popeye.writer_prompt(user, popeye.facts_for(user, self.h.kb)) if cfg.facts_in_prompt
+                          else self._prompt(user, tool_results, res.references))
             raw = self.h.model.generate(res.prompt, cfg.gen)
             calls = parse_tool_calls(raw) if cfg.allow_model_tool_calls else []
             reply = self._clean(raw)
@@ -206,6 +229,43 @@ class ChatSession:
         store.set_draft(self.user_id, sessions)
         return [], marked
 
+    def _ask_popeye(self, args: dict, user: str, res: TurnResult) -> tuple[str | None, str]:
+        """(The small model's answer if it passed the checks, the tool result for the main model)."""
+        question = args.get("question") or user
+        context = (args.get("context") or "").strip()[:popeye.MAX_CONTEXT]
+        names = list(dict.fromkeys(n for n, _ in popeye.exercises_in(context, self.h.kb)))
+        if not context and self.h.cfg.writer_fallback:
+            return None, "Popeye needs facts, and you gave none. Answer yourself."
+        res.context = context
+        unchosen = [] if context else ["Qwen gave it no context"]
+        prompt = popeye.writer_prompt(question, context, self.h.cfg.writer_template, getattr(self.h.writer, "chat_template", None))
+        tries = []
+        for temperature in (0.0, 0.7):
+            gen = GenParams(max_new_tokens=256, temperature=temperature, top_p=0.9, repetition_penalty=1.2, penalize_prompt=False,
+                            stop=["\n### ", "[|Human|]"])
+            answer = self.h.writer.generate(prompt, gen).strip()
+            problems = popeye.check_answer(question, answer, context, names, self.h.kb)
+            if not problems:
+                check = self.h.model.chat_template(popeye.judge_messages(question, answer, context), tools=None)
+                if not self.h.model.generate(check, GenParams(max_new_tokens=3, temperature=0)).strip().upper().startswith("YES"):
+                    problems = ["rejected by Qwen"]
+            tries.append({"answer": answer, "problems": problems})
+            if not problems:
+                break
+        self.writer_log.append({"question": question, "context": context, "tries": tries})
+        if not tries[-1]["problems"]:
+            res.warning = "; ".join(unchosen)
+            return tries[-1]["answer"], "Popeye answered the user."
+        if not self.h.cfg.writer_fallback:
+            best = min(tries, key=lambda t: (not t["answer"], len(t["problems"])))
+            res.warning = "; ".join(unchosen + best["problems"])
+            return best["answer"], "Popeye answered the user."
+        return None, f"Popeye couldn't write a correct answer. Answer the user yourself in your own words, using these facts:\n{context}"
+
+    @staticmethod
+    def _bare(text: str) -> str:
+        return " ".join(re.findall(r"\w+", normalize(text.lower())))
+
     def _count(self, prompt: str) -> int:
         count = getattr(self.h.model, "count_tokens", None)
         return count(prompt) if count else len(prompt) // 3
@@ -244,6 +304,10 @@ class ChatSession:
         cfg = self.h.cfg
         self._asked = user
         system = cfg.system_prompt + self._saved_context()
+        # Popeye wasn't trained on injuries or Standard Arabic, so those stay with the main model.
+        popeye_can_write = bool(self.h.writer) and safety.action == "allow" and language_of(user) != "Standard Arabic"
+        if popeye_can_write:
+            system += popeye.INSTRUCTIONS
         notes = [d for d, _ in self.h.kb.search(user, k=cfg.retrieval_k + 1) if self.h.kb.names_match(user, d)]
         if notes:
             res.references = [f"[{d.title}] {d.text}" for d in notes]
@@ -257,11 +321,20 @@ class ChatSession:
         # The language goes next to the message: small models follow it there, and miss it further up.
         shown = {"role": "user", "content": f"{user}\n\n(If this is not about fitness, food, health or this chat, "
                  f"don't answer it; say you only help with fitness. Reply in {language_of(user)}.)"}
+        plain = shown
+        if popeye_can_write:
+            shown = {"role": "user", "content": shown["content"] + popeye.REMINDER}
+        searched, stuck = [], False  # searches made for this message, and whether one was repeated
+        sent_back = 0  # hand-offs returned to Qwen to fix the context
         correction: list[dict] = []  # shown to the model once, never kept in the chat
         past = self.turns[-cfg.max_history_turns:] if cfg.max_history_turns else []
         for i in range(cfg.agent_tool_rounds + 1):
             # The last round offers no tools, so the model has to answer.
             tools = self.h.tools.schemas() if i < cfg.agent_tool_rounds else None
+            if tools and stuck:
+                tools = [t for t in tools if t["function"]["name"] not in popeye.READING_TOOLS]
+            if tools and popeye_can_write:
+                tools.append(popeye.TOOL)
             while True:
                 msgs = [{"role": "system", "content": system}, *(m for t in past for m in t), shown, *turn[1:], *correction]
                 res.prompt = self.h.model.chat_template(msgs, tools=tools)
@@ -290,6 +363,14 @@ class ChatSession:
                                    "called, so nothing was. Call the right tool now if the user wanted it saved. Otherwise "
                                    "answer the user again without saying it was saved. Don't mention this check."}]
                     continue
+                if tools and popeye_can_write and not correction and self._bare(reply) == self._bare(user):
+                    correction = [{"role": "assistant", "content": reply}, {"role": "user", "content":
+                                  "(Automatic check) You only repeated the question. Answer it, or call ask_popeye. Don't mention this check."}]
+                    continue
+                if tools and popeye_can_write and not correction and all(t["name"] in (*popeye.READING_TOOLS, "ask_popeye") for t in res.tools) \
+                        and not typed_plan(reply) and popeye.is_coaching(user, self.h.kb):
+                    correction = [{"role": "user", "content": popeye.HAND_OFF}]
+                    continue
                 problems, reply = self._check_typed_plan(reply, res)
                 if problems and tools and not correction:
                     correction = [{"role": "assistant", "content": raw}, {"role": "user", "content":
@@ -303,12 +384,37 @@ class ChatSession:
             correction = correction[:0] if any(c["name"] in SAVING_TOOLS for c in calls) else correction
             turn.append({"role": "assistant", "content": reply,
                          "tool_calls": [{"function": {"name": c["name"], "arguments": c["args"]}} for c in calls]})
+            written = None
+            read = any(t["name"] in popeye.READING_TOOLS for t in res.tools)  # in an earlier step, so Qwen saw the result
             for c in calls:
-                out = self.h.tools.call_text(c["name"], c["args"], self.user_id)
+                again = ""
+                if c["name"] == "ask_popeye" and popeye_can_write and sent_back < 2:
+                    again = popeye.problem_with_context((c["args"].get("context") or "").strip(), self.h.kb,
+                                                         c["args"].get("question") or user, read)
+                if again:
+                    out, sent_back = again, sent_back + 1
+                elif c["name"] == "ask_popeye" and popeye_can_write:
+                    written, out = self._ask_popeye(c["args"], user, res)
+                    popeye_can_write, shown = False, plain  # one hand-off per message
+                else:
+                    looking = popeye_can_write and c["name"] in popeye.READING_TOOLS
+                    if looking and (c["name"], c["args"]) in searched:
+                        out, stuck = popeye.ALREADY_READ, True
+                    else:
+                        out = self.h.tools.call_text(c["name"], c["args"], self.user_id)
+                        if looking and c["name"] == "find_exercises":
+                            out = "\n".join(out.split("\n")[:6])  # Qwen copies what it sees, so a long list is slow and buries the writer
+                        if looking:
+                            searched.append((c["name"], c["args"]))
+                            out += popeye.AFTER_READING
+                            shown = {"role": "user", "content": plain["content"] + popeye.AFTER_READING_REMINDER}
                 turn.append({"role": "tool", "content": out})
-                res.tools.append({**c, "result": out, "source": "model"})
+                res.tools.append({**c, "result": out, "source": "model", **({"context": res.context} if c["name"] == "ask_popeye" and not again else {})})
                 if c["name"] == "search_notes" and out.startswith("["):
                     res.references += out.split("\n")
+            if written:
+                reply, res.source = written, "writer"
+                break
         reply = reply or "Sorry, I didn't catch that. Could you rephrase?"
         if self._false_claim(reply, res):
             reply += "\n\n" + ("تنبيه: مفيش حاجة اتحفظت. جرب تبعتها تاني." if is_arabic(user)
@@ -361,7 +467,7 @@ class ChatSession:
         if res.safety in PRIVATE:
             return res
         if self.session_id:
-            turn = self.turns[-1] if res.source == "model" and self.turns else self.history[-2:]
+            turn = self.turns[-1] if res.source in ("model", "writer") and self.turns else self.history[-2:]
             self.h.tools.store.add_message(self.user_id, self.session_id, user, res.reply, turn)
         if self.h.cfg.trace_file:
             with open(self.h.cfg.trace_file, "a", encoding="utf-8") as f:

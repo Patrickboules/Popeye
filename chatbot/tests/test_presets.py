@@ -38,7 +38,7 @@ def test_default_is_the_4bit_larger_model(monkeypatch):
 
 
 def test_env_variable_switches_back_to_popeye(monkeypatch):
-    monkeypatch.setenv("GYM_MODEL", "popeye")
+    monkeypatch.setenv("GYM_MODEL", "popeye-lora")
     spec_, cfg = settings(make_parser().parse_args(["chat"]))
     assert spec_ == "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora"
     m = ChatModel("ok")
@@ -61,7 +61,7 @@ def test_qwen_answers_are_not_cut_at_markdown_headings():
 
 def test_popeye_still_answers_from_the_library_without_the_model():
     m = ChatModel()
-    assert start(m, "--model", "popeye").send("how much protein do I need").source == "knowledge"
+    assert start(m, "--model", "popeye-lora").send("how much protein do I need").source == "knowledge"
     assert not m.prompts
 
 
@@ -105,4 +105,4 @@ def eval_case(source, argv):
 
 def test_evals_run_with_the_preset_settings():
     assert eval_case("model", ["--model", "qwen"])["pass"]
-    assert not eval_case("model", ["--model", "popeye"])["pass"]
+    assert not eval_case("model", ["--model", "popeye-lora"])["pass"]

@@ -10,12 +10,29 @@ from dataclasses import replace
 from .adapters import GenParams
 from .harness import HarnessConfig
 
-DEFAULT = "qwen"
+DEFAULT = "popeye-qwen"
 
 MODELS = {
     "qwen": "hf-4bit:Qwen/Qwen3.5-4B",
-    "popeye": "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora",
+    # The project's three fine-tuned models. They answer one question at a time and don't use tools themselves.
+    "popeye": "hf-gpu:PatrickBLB/popeye-125m-gym-context-sft",
+    "qwen-gym": "lora:PatrickBLB/qwen2.5-0.5b-instruct-gym-lora",
+    "jais-gym": "jais:PatrickBLB/jais-256m-chat-gym-lora",
+    "popeye-lora": "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora",  # the version in the three-model comparison
 }
+
+# Shown in the web page's model menu, in this order.
+CHOICES = {
+    "popeye-qwen": "POPEYE 125M",
+    "qwen-gym-qwen": "Qwen2.5 0.5B",
+    "jais-gym-qwen": "JAIS 256M",
+}
+
+# The prompt format each fine-tuned model was trained on.
+TEMPLATES = {"popeye": "plain", "qwen-gym": "chat", "jais-gym": "jais"}
+# "<model>-qwen": Qwen3.5 4B runs the chat, reads the knowledge base and writes the context, and the small model writes the coaching answers.
+WRITERS = {f"{name}-qwen": name for name in TEMPLATES}
+MODELS.update({name: MODELS["qwen"] for name in WRITERS})
 
 QWEN_SYSTEM = """You are a friendly gym and fitness coach in an app called Popeye. Never call the user Popeye; you don't know their name.
 
@@ -97,10 +114,17 @@ def config_for(name: str, **overrides) -> tuple[str, HarnessConfig]:
     Raw specs get the Popeye settings. Overrides that are ``None`` are ignored; the rest
     replace the preset's value, in ``HarnessConfig`` or in its ``GenParams``.
     """
-    if name == "qwen":
+    small = WRITERS.get(name)
+    if name == "qwen" or small:
         cfg = HarnessConfig(system_prompt=QWEN_SYSTEM, template="chat", answer_policy="agent",
                             max_history_turns=50, context_in_prompt=True, max_prompt_chars=24000,
+                            writer=MODELS[small] if small else None, writer_template=TEMPLATES.get(small, "plain"),
                             gen=GenParams(max_new_tokens=1536, temperature=0.5, top_p=0.9))
+    elif name in TEMPLATES:
+        cfg = HarnessConfig(answer_policy="model", facts_in_prompt=name == "popeye",
+                            template=TEMPLATES[name],
+                            gen=GenParams(max_new_tokens=256, temperature=0.3, top_p=0.9, repetition_penalty=1.2,
+                                          penalize_prompt=False, stop=["\n### ", "[|Human|]"]))
     else:
         cfg = HarnessConfig()  # the defaults are Popeye's
     given = {k: v for k, v in overrides.items() if v is not None}
