@@ -11,6 +11,7 @@
   body { margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); display:flex; flex-direction:column; height:100vh; }
   header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; }
   header h1 { font-size:17px; margin:0; } header button { background:none; border:1px solid var(--line); color:var(--muted); border-radius:6px; padding:4px 10px; cursor:pointer; }
+  .bar { display:flex; gap:8px; } select { font:inherit; font-size:14px; min-width:0; max-width:52vw; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
   #log { flex:1; overflow-y:auto; padding:20px; max-width:760px; width:100%; margin:0 auto; }
   .msg { margin:0 0 14px; padding:10px 14px; border-radius:10px; max-width:85%; overflow-wrap:anywhere; }
   .user { white-space:pre-wrap; }
@@ -27,7 +28,7 @@
 </style>
 </head>
 <body>
-<header><h1>Popeye coach</h1><button id="reset" type="button">New chat</button></header>
+<header><h1>Popeye coach</h1><div class="bar"><select id="model" aria-label="Model" hidden></select><button id="reset" type="button">New chat</button></div></header>
 <div id="log" aria-live="polite"></div>
 <form id="f"><input id="q" autocomplete="off" dir="auto" aria-label="Message" placeholder="Ask your coach" autofocus><button>Send</button></form>
 <script>
@@ -72,18 +73,37 @@ function add(text, who, meta) {
 function hint() { const p = document.createElement("p"); p.className = "hint"; p.textContent = HINT; log.replaceChildren(p); }
 const post = (path, body) => fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...body, session_id:sid, user_id:uid})});
 
-const send = document.querySelector("#f button");
+const send = document.querySelector("#f button"), menu = document.getElementById("model");
+let current = "";
+const nameOf = id => [...menu.options].find(o => o.value === id)?.textContent || id;
+menu.onchange = async () => {
+  const wanted = menu.value; send.disabled = menu.disabled = true; log.querySelector(".hint")?.remove();
+  const note = add(`Loading ${nameOf(wanted)}. The first time can take a few minutes, because it may need to download.`, "bot");
+  try {
+    const j = await (await post("/api/model", {model:wanted})).json();
+    current = j.current; note.textContent = j.error || `Now using ${nameOf(current)}.`;
+  } catch (err) { note.textContent = "Couldn't reach the server."; }
+  menu.value = current; send.disabled = menu.disabled = false; q.focus();
+};
+(async () => {
+  try {
+    const j = await (await fetch("/api/models")).json(); if (!j.models.length) return;
+    menu.replaceChildren(...j.models.map(m => new Option(m.name, m.id))); menu.value = current = j.current; menu.hidden = false;
+  } catch (err) { /* chatting works without the menu */ }
+})();
 document.getElementById("f").onsubmit = async (e) => {
   e.preventDefault(); const text = q.value.trim(); if (!text || send.disabled) return; q.value = "";
-  log.querySelector(".hint")?.remove(); add(text, "user"); const pending = add("…", "bot"); send.disabled = true;
+  log.querySelector(".hint")?.remove(); add(text, "user"); const pending = add("…", "bot"); send.disabled = menu.disabled = true;
   try {
     const j = await (await post("/api/chat", {message:text})).json();
     if (j.session_id) { sid = j.session_id; store.setItem("popeye_sid", sid); }
     pending.remove();
-    const tools = (j.tools || []).map(t => t.name).join(", ");
-    add(j.reply || j.error, "bot", [tools && "tools: " + tools, j.safety && "safety: " + j.safety, j.latency_s != null && j.latency_s + "s"].filter(Boolean).join(" · "));
+    const asked = (j.tools || []).some(t => t.name === "ask_popeye");
+    const by = !asked ? "" : j.source === "writer" ? "written by the small model" : "the small model didn't pass the checks, so Qwen wrote this";
+    const tools = (j.tools || []).filter(t => t.name !== "ask_popeye").map(t => t.name).join(", ");
+    add(j.reply || j.error, "bot", [j.model && nameOf(j.model), by, j.warning && "checks found: " + j.warning, tools && "tools: " + tools, j.safety && "safety: " + j.safety, j.latency_s != null && j.latency_s + "s"].filter(Boolean).join(" · "));
   } catch (err) { pending.textContent = "Couldn't reach the server."; }
-  send.disabled = false; q.focus();
+  send.disabled = menu.disabled = false; q.focus();
 };
 document.getElementById("reset").onclick = async () => {
   if (send.disabled) return;
