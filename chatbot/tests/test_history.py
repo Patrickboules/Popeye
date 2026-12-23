@@ -51,7 +51,7 @@ def test_profile_and_plan_are_always_shown_and_oldest_chat_goes_first():
     for i in range(6):
         s.send(f"message {i}")
     last = m.seen[-1]
-    assert "get stronger" in last[0]["content"] and "Romanian deadlift | 3 | 8-10 | 150" in last[0]["content"]
+    assert "get stronger" in last[0]["content"] and "Romanian Deadlift | 3 | 8-10 | 150" in last[0]["content"]
     text = json.dumps(last)
     assert "message 0" not in text and "message 4" in text and last[1]["role"] == "user"
 
@@ -61,13 +61,13 @@ def test_checked_plan_is_inserted_in_the_reply():
     st = WorkoutStore(":memory:")
     _, s = session(st, d, "Here you go:\n{plan}\nWant me to save it?")
     r = s.send("2 day plan please")
-    assert "| Barbell back squat | 3 | 5-8 | 180 s |" in r.reply and "{plan}" not in r.reply
+    assert "| Barbell Squat | 3 | 5-8 | 180 s |" in r.reply and "{plan}" not in r.reply
     assert r.reply.endswith("Want me to save it?") and st.messages("u1", "s1")[0]["reply"] == r.reply
 
 
 def test_plan_is_shown_even_if_the_model_forgets_to_place_it():
     d = call("draft_plan", plan=GOOD, days="2", equipment="full gym")
-    assert "| Leg curl | 3 |" in session(WorkoutStore(":memory:"), d, "Done!")[1].send("plan").reply
+    assert "| Lying Leg Curls | 3 |" in session(WorkoutStore(":memory:"), d, "Done!")[1].send("plan").reply
 
 
 def test_plan_marker_without_a_plan_is_removed():
@@ -104,14 +104,14 @@ TYPED = "Here you go:\n\n**Anterior**\n- Squat | 3 sets | 5-8 reps | 180s rest\n
 def test_a_plan_typed_without_the_checker_is_checked_and_can_be_saved():
     _, s = session(WorkoutStore(":memory:"), TYPED)
     r = s.send("2 day plan")
-    assert "| Barbell back squat | 3 | 5-8 | 180 s |" in r.reply and "- Squat" not in r.reply
+    assert "| Barbell Squat | 3 | 5-8 | 180 s |" in r.reply and "- Squat" not in r.reply
     assert r.reply.startswith("Here you go:") and r.reply.endswith("Save it?")
     assert s.h.tools.save_plan(user_id="u1") == "Plan saved."
 
 
 def test_a_bad_typed_plan_goes_back_to_the_model():
     m, s = session(WorkoutStore(":memory:"), TYPED.replace("RDL", "Moon hinge"), TYPED)
-    assert "Romanian deadlift" in s.send("2 day plan").reply
+    assert "Romanian Deadlift" in s.send("2 day plan").reply
     assert "Moon hinge" in m.seen[1][-1]["content"]
 
 

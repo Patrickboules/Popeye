@@ -85,7 +85,7 @@ def test_router_and_kb_basics():
     kb = KnowledgeBase()
     assert kb.find_exercise("RDL")["id"] == "romanian-deadlift"
     assert route("hello", kb) == []
-    assert route("I did 5x5 ohp at 50kg", kb)[0].args == {"exercise": "overhead-press", "sets": 5, "reps": 5,
+    assert route("I did 5x5 ohp at 50kg", kb)[0].args == {"exercise": "standing-military-press", "sets": 5, "reps": 5,
                                                           "weight": 50.0, "unit": "kg"}
 
 

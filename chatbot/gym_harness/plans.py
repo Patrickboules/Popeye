@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 from .arabic import normalize
-from .retrieval import KnowledgeBase
+from .retrieval import LIFTING, KnowledgeBase
 
 ALL = None  # a full gym: every exercise is possible
 
@@ -21,6 +21,9 @@ _KIT = [  # (words, equipment names used in exercises.json)
     (r"dumb ?bell|\bdbs?\b|دمبل", {"dumbbell"}), (r"kettle ?bell|كيتل", {"kettlebell"}), (r"trap bar|hex bar", {"trap bar"}),
     (r"\bbench\b|بنش", {"bench"}), (r"cable|كيبل|كابل", {"cable machine", "cable"}), (r"machine|جهاز|اجهزه", {"machine"}),
     (r"pull ?-?up bar|عقله", {"pull-up bar"}), (r"dip bars?|متوازي", {"dip bars"}),
+    (r"barbell|\bez\b|curl bar|(?<!\w)(ال)?بار(?!\w)", {"ez bar"}), (r"\bbands?\b|استك", {"bands"}), (r"medicine ball|كوره طبيه", {"medicine ball"}),
+    (r"(exercise|swiss|stability) ball|كوره (ال)?تمرين", {"exercise ball"}), (r"foam roll|فوم", {"foam roller"}), (r"plates?\b|طاره|طارات", {"weight plate"}),
+    (r"\btrx\b|suspension", {"suspension straps"}), (r"\brings\b", {"rings"}), (r"\bbox\b|صندوق", {"box"}), (r"jump rope|ropes?\b|حبل", {"ropes"}), (r"\bsled\b", {"sled"}),
 ]
 _FULL = r"full(y equipped)? gym|commercial gym|^(a |the )?gym$|everything|all equipment|^(ال)?جيم$|جيم كامل"
 _NONE = r"\bno equipment|^none$|body ?weight|nothing|بدون معدات|من غير ادوات|وزن الجسم"
@@ -33,14 +36,15 @@ MUST_TRAIN = ("chest", "back", "shoulders", "quads", "hamstrings", "glutes")
 MAX_WEEK, MAX_DAY = 24, 14
 MAX_WEEK_BIG = {"back": 32, "shoulders": 32}  # several separate muscles
 
-_INJURIES = [  # area, words, movement patterns and exercises that often load it
-    ("knee", r"knee|ركب", {"squat", "lunge"}, {"leg-extension"}),
-    ("lower back", r"(lower )?back|disc|hernia|sciatic|ضهر|ظهر|غضروف|ديسك", {"hinge"}, {"back-squat", "front-squat", "barbell-row"}),
-    ("shoulder", r"shoulder|rotator|كتف", {"vertical push", "horizontal push"}, {"lateral-raise", "pull-up"}),
-    ("elbow", r"elbow|كوع|مرفق", set(), {"dips", "overhead-triceps-extension", "close-grip-bench-press", "preacher-curl"}),
-    ("wrist", r"wrist|رسغ|معصم", {"horizontal push"}, {"front-squat", "pike-push-up"}),
-    ("hip", r"\bhips?\b|ورك|حوض", {"squat", "lunge", "hinge"}, set()),
-    ("ankle", r"ankle|كاحل", {"squat", "lunge"}, {"standing-calf-raise", "seated-calf-raise"}),
+_INJURIES = [  # area, words, movement patterns and exercise ids that often load it
+    ("knee", r"knee|ركب", {"squat", "lunge", "jump", "olympic"}, r"leg-extension|trap-bar"),
+    ("lower back", r"(lower )?back|disc|hernia|sciatic|ضهر|ظهر|غضروف|ديسك", {"hinge", "olympic", "carry"},
+     r"barbell-(full-)?squat|barbell-row|bent-over.*row|long-bar-row|t-bar-row-with|good-morning|sit-up|zercher|back-squat"),
+    ("shoulder", r"shoulder|rotator|كتف", {"vertical push", "horizontal push", "olympic"}, r"lateral|raise|pull-?up|chin|upright|behind-the-neck|dip|pullover|muscle-up"),
+    ("elbow", r"elbow|كوع|مرفق", set(), r"dip|triceps?-(extension|press)|skull|close-grip.*(bench|press)|preacher|jm-press|tate"),
+    ("wrist", r"wrist|رسغ|معصم", {"horizontal push", "olympic"}, r"front-(barbell-)?squat|handstand|wrist"),
+    ("hip", r"\bhips?\b|ورك|حوض", {"squat", "lunge", "hinge", "jump", "olympic"}, r"hip-(ad|ab)duct|thigh"),
+    ("ankle", r"ankle|كاحل", {"squat", "lunge", "jump", "olympic"}, r"calf"),
 ]
 
 
@@ -48,7 +52,7 @@ _LEG_AREAS = {"knee", "lower back", "hip", "ankle"}
 
 
 def _loads(area, e: dict) -> bool:
-    return e["pattern"] in area[2] or e["id"] in area[3]
+    return e["pattern"] in area[2] or bool(re.search(area[3] or "$^", e["id"])) and e["category"] != "stretching"
 
 
 def injury_areas(text: str) -> list[tuple]:
@@ -60,10 +64,11 @@ def injury_note(text: str, kb: KnowledgeBase) -> str:
     """Which library exercises often bother the sore joint, and which usually don't."""
     out = []
     for area in injury_areas(text):
-        near = [e for e in kb.exercises.values() if (e["ppl"] == "legs") == (area[0] in _LEG_AREAS)]
-        avoid = [e["name"] for e in kb.exercises.values() if _loads(area, e)]
+        lifting = [e for e in kb.exercises.values() if e["category"] in LIFTING]
+        near = [e for e in lifting if (e["ppl"] == "legs") == (area[0] in _LEG_AREAS)]
+        avoid = [e["name"] for e in lifting if _loads(area, e)]
         fine = [e["name"] for e in near if not _loads(area, e) and e["ppl"] != "core"]
-        out.append(f"Often bother a sore {area[0]}: {', '.join(avoid)}. Don't suggest these now.\n"
+        out.append(f"Often bother a sore {area[0]}: {', '.join(avoid[:12])}, and others like them. Don't suggest these now.\n"
                    f"Usually easier on it: {', '.join(fine[:10])}. Suggest two or three of these, pain-free only.")
     return "\n".join(out)
 

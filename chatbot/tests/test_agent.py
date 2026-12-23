@@ -192,9 +192,9 @@ def test_injury_question_comes_with_exercises_to_avoid_and_try(text):
     system = m.seen[0][0]["content"]
     avoid, gentler = system.split("Often bother a sore knee: ")[1].split("Usually easier on it: ")
     gentler = gentler.split("\n")[0]
-    for name in ("Walking lunge", "Bulgarian split squat", "Leg extension", "Leg press"):
+    for name in ("Bodyweight Walking Lunge", "Split Squat with Dumbbells", "Leg Extensions", "Leg Press"):
         assert name in avoid and name not in gentler
-    assert "Barbell hip thrust" in gentler and "Leg curl" in gentler
+    assert "Barbell Hip Thrust" in gentler and "Lying Leg Curls" in gentler
 
 
 def test_model_is_reminded_to_stay_on_topic_with_every_message():

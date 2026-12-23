@@ -68,7 +68,7 @@ def test_equipment_and_injuries_come_from_the_profile():
     assert "barbell" in out
     t.save_profile(equipment="full gym")
     out = t.draft_plan(plan=GOOD, days=2)
-    assert out.startswith("Plan checked") and "knee" in out and "Barbell back squat" in out
+    assert out.startswith("Plan checked") and "knee" in out and "Barbell Squat" in out
 
 
 def test_arabic_injury_is_understood():
@@ -88,7 +88,7 @@ def test_draft_is_not_saved_until_asked():
     draft(t)
     assert t.get_plan() == "No plan saved yet."
     t.save_plan()
-    assert "Barbell back squat | 3 | 5-8 | 180" in t.get_plan()
+    assert "Barbell Squat | 3 | 5-8 | 180" in t.get_plan()
 
 
 def test_saving_without_a_checked_draft_fails():
@@ -109,7 +109,7 @@ def test_previous_plan_can_be_restored_and_undone():
     draft(t); t.save_plan()
     draft(t, plan=GOOD.replace("Leg curl", "Hip thrust")); t.save_plan()
     assert "hip thrust" in t.get_plan().lower()
-    assert "Leg curl" in t.restore_plan() and "Leg curl" in t.get_plan()
+    assert "Lying Leg Curls" in t.restore_plan() and "Lying Leg Curls" in t.get_plan()
     assert "hip thrust" in t.restore_plan().lower()
 
 
@@ -139,15 +139,15 @@ def test_profile_merges_and_clears():
 
 def test_find_exercises_filters():
     out = tb().find_exercises(muscle="chest", equipment="dumbbells and a bench")
-    assert "Dumbbell bench press" in out and "Barbell bench press" not in out and "Leg curl" not in out
+    assert "Dumbbell Bench Press" in out and "Barbell Bench Press" not in out and "Leg Curl" not in out
     out = tb().find_exercises(day="posterior", level="beginner")
-    assert "Leg curl" in out and "Pull-up" not in out and "Leg press" not in out
+    assert "Lying Leg Curls" in out and "; intermediate" not in out and "; advanced" not in out and "Leg Press" not in out
     assert tb().find_exercises(muscle="ears").startswith("No exercises")
 
 
 def test_find_plans_returns_the_closest_plan_in_draft_format():
     out = tb().find_plans(split="anterior/posterior", days=4)
-    assert out.startswith("Anterior posterior, 4 days") and "Barbell back squat | 4 | 5-8 | 180" in out
+    assert out.startswith("Anterior posterior, 4 days") and "Barbell Squat | 4 | 5-8 | 180" in out
     assert tb().find_plans(days=3, equipment="no equipment").startswith("Full body at home")
     assert tb().find_plans(split="ppl", days=6).startswith("Push pull legs, 6 days")
 
@@ -168,9 +168,9 @@ def test_swap_changes_one_exercise_and_keeps_the_saved_plan():
     t = tb()
     draft(t); t.save_plan()
     out = t.swap_exercise(old="السكوات", new="leg press")
-    assert "{plan}" in out and "Barbell back squat" in t.get_plan()
+    assert "{plan}" in out and "Barbell Squat" in t.get_plan()
     t.save_plan()
-    assert "Leg press | 3 | 5-8 | 180" in t.get_plan() and "Barbell back squat" not in t.get_plan()
+    assert "Leg Press | 3 | 5-8 | 180" in t.get_plan() and "Barbell Squat" not in t.get_plan()
 
 
 def test_swap_is_checked():
@@ -211,7 +211,7 @@ def test_swap_does_not_bring_in_an_exercise_that_is_already_there():
 def test_repeat_on_another_day_is_allowed_when_the_user_wants_it():
     t = full_body()
     assert "{plan}" in t.add_exercise(exercise="ليج برس", day="day a", sets=2, repeat="yes")
-    assert names(t)[0][-1] == "Leg press" and "Leg curl" in names(t)[0]
+    assert names(t)[0][-1] == "Leg Press" and "Lying Leg Curls" in names(t)[0]
     assert "already on Day C" in t.add_exercise(exercise="leg press", day="Day C", repeat="yes")
 
 
@@ -220,7 +220,7 @@ def test_add_new_exercise_keeps_everything_else():
     before = names(t)
     assert "{plan}" in t.add_exercise(exercise="face pull", day="B")
     after = names(t)
-    assert after[1] == before[1] + ["Face pull"] and (after[0], after[2]) == (before[0], before[2])
+    assert after[1] == before[1] + ["Face Pull"] and (after[0], after[2]) == (before[0], before[2])
 
 
 def test_add_needs_a_real_day_and_exercise():
@@ -233,7 +233,7 @@ def test_add_needs_a_real_day_and_exercise():
 def test_remove_exercise():
     t = full_body()
     assert "{plan}" in t.remove_exercise(exercise="leg curl")
-    assert "Leg curl" not in str(names(t)) and "isn't in the plan" in t.remove_exercise(exercise="leg curl")
+    assert "Lying Leg Curls" not in str(names(t)) and "isn't in the plan" in t.remove_exercise(exercise="leg curl")
 
 
 def test_same_exercise_twice_in_one_day_is_rejected():

@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from .arabic import is_arabic
 from .plans import can_do, check_plan, format_plan, parse_equipment
-from .retrieval import KnowledgeBase
+from .retrieval import KnowledgeBase, kinds_in, short_entry, steps_of
 
 
 @dataclass
@@ -138,7 +138,7 @@ class Toolbox:
             ("one_rep_max", "Estimate a one-rep max from a weight lifted for some reps (Epley formula)."),
             ("find_exercises", "List library exercises. muscle e.g. chest, back, quads. equipment is what the user has, e.g. "
                                "'dumbbells and a bench'. level is beginner, intermediate or advanced. day is push, pull, legs, "
-                               "anterior, posterior or core."),
+                               "anterior, posterior or core. kind is only for stretching, cardio, plyometrics, olympic or strongman."),
             ("find_plans", "Get the closest example plan to adapt. split e.g. full body, upper lower, push pull legs, "
                            "anterior posterior. equipment is what the user has."),
             ("draft_plan", "Check a plan before showing it to the user. plan has a title line per day, then one line per "
@@ -236,22 +236,32 @@ class Toolbox:
         if not e:
             return f"I don't have '{name}' in the exercise library."
         alts = [self.kb.exercises[a]["name"] for a in e["alternatives"] if a in self.kb.exercises]
-        return (f"{e['name']} works the {', '.join(e['muscles'])}. Cues: {e['cues']} "
-                f"Avoid: {e['mistakes']} Alternatives: {', '.join(alts) or 'none listed'}. "
-                f"In Arabic call it {' or '.join([a for a in e['aliases'] if is_arabic(a)][:2])}.")
+        avoid = f"Avoid: {e['mistakes']} " if e["mistakes"] else ""
+        return (f"{e['name']} works the {', '.join(e['muscles'])}. Cues: {' '.join(steps_of(e, limit=900))} "
+                f"{avoid}Alternatives: {', '.join(alts) or 'none listed'}. "
+                f"In Arabic call it {' or '.join([a for a in e['aliases'] if is_arabic(a)][:2])}. "
+                f"Steps in Egyptian Arabic: {' / '.join(steps_of(e, arabic=True))}.")
 
     def find_exercises(self, muscle: str | None = None, equipment: str | None = None, level: str | None = None,
-                       day: str | None = None) -> str:
+                       day: str | None = None, kind: str | None = None) -> str:
         kit = parse_equipment(equipment) if equipment else None
         want = {"back": ("lats", "upper back"), "quads": ("quadriceps",), "shoulders": ("front delts", "side delts", "rear delts"),
                 "legs": ("quadriceps", "hamstrings", "glutes", "calves"), "arms": ("biceps", "triceps"),
                 "chest": ("chest", "upper chest")}.get((muscle or "").lower().strip(), ((muscle or "").lower().strip(),))
         day = (day or "").lower().split(" ")[0]
+        kinds = kinds_in(kind or "")
         found = [e for e in self.kb.exercises.values()
-                 if can_do(e, kit) and (not muscle or set(want) & set(e["muscles"][:2]))
+                 if e["category"] in kinds and can_do(e, kit) and (not muscle or e["muscles"][0] in want)
                  and (not level or level.lower() == "advanced" or e["level"] == "beginner" or e["level"] == level.lower())
                  and (not day or day in (e["ppl"], e["side"]))]
-        return "\n".join(f"{e['name']} ({', '.join(e['muscles'][:3])}; {e['level']})" for e in found[:20]) or "No exercises match."
+        turns: dict[str, int] = {}
+        ranked = []
+        for e in found:  # muscles take turns, so a list for legs isn't twenty squats
+            turns[e["muscles"][0]] = turns.get(e["muscles"][0], 0) + 1
+            ranked.append((turns[e["muscles"][0]] if len(want) > 2 or not muscle else 0, e))
+        found = [e for _, e in sorted(ranked, key=lambda x: x[0])]
+        more = f"\n(and {len(found) - 20} more; add equipment, level or day to narrow it)" if len(found) > 20 else ""
+        return "\n".join(f"{short_entry(e)}, {e['level']}" for e in found[:20]) + more or "No exercises match."
 
     def find_plans(self, split: str | None = None, days: int | None = None, equipment: str | None = None,
                    level: str | None = None, user_id: str = "default") -> str:

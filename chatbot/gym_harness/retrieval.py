@@ -16,6 +16,9 @@ _STOP = set("a an the and or of to for in on with is are do does how what my i m
 _STOP |= set("في من علي عن كم كام قد ايه ما هي هو هل كيف ازاي انا يوم كل بعد قبل مع او عايز محتاج احتاج اريد افضل احسن".split())
 
 
+_GENERIC = {"exercise", "تمرين", "تمارين", "workout"}
+
+
 # Arabic prefixes written as part of the word: and-with-the, with-the, for-the, and, with, for...
 _PREFIXES = ("وبال", "ولل", "وال", "بال", "فال", "كال", "لل", "و", "ب", "ل", "ف")
 
@@ -33,6 +36,44 @@ def tokenize(text: str) -> list[str]:
             t = t[:-1]
         out.append(t)
     return out
+
+
+LIFTING = {"strength", "powerlifting"}
+_KINDS = [  # (words in normalised text, categories)
+    (r"stretch|flexib|mobility|foam roll|اطال[هة]|مرونه|تمدد", {"stretching"}), (r"cardio|كارديو|\baerobic", {"cardio"}),
+    (r"plyo|jump(ing)? (exercise|training|drill)|تمارين (ال)?نط|explosive", {"plyometrics"}),
+    (r"olympic|رفعات اوليمبيه", {"olympic weightlifting"}), (r"strongman|سترونج ?مان", {"strongman"}),
+]
+
+
+def kinds_in(text: str) -> set[str]:
+    """Which exercise categories a request is about. Lifting, unless it names another kind."""
+    t = normalize(text.lower())
+    return next((kinds for rx, kinds in _KINDS if re.search(rx, t)), LIFTING)
+
+
+def steps_of(e: dict, arabic: bool = False, limit: int = 1800) -> list[str]:
+    """The exercise's steps, as many whole ones as fit in ``limit`` characters."""
+    out, size = [], 0
+    for s in (e["cues_ar"] if arabic else e["cues"]).split("\n"):
+        size += len(s)
+        if out and size > limit:
+            break
+        out.append(s)
+    return out
+
+
+# library muscle -> (name in Popeye's training data, group used by the checks)
+_MUSCLES = {"front delts": "shoulders", "side delts": "shoulders", "rear delts": "shoulders", "upper back": "middle back",
+            "upper chest": "chest", "abs": "abdominals", "core": "abdominals", "obliques": "abdominals", "brachialis": "biceps"}
+
+
+def short_entry(e: dict, name: str = "") -> str:
+    """One line in the format POPEYE was trained on: name, main muscle + helpers, equipment."""
+    muscles = list(dict.fromkeys(_MUSCLES.get(m, m) for m in e["muscles"]))
+    helpers = f" + {', '.join(muscles[1:])}" if muscles[1:] else ""
+    kit = " or ".join(dict.fromkeys(s[0].replace(" machine", "") for s in e["setups"]))
+    return f"- {name or e['name']}: {muscles[0]}{helpers} ({kit})"
 
 
 @dataclass
@@ -54,21 +95,29 @@ class KnowledgeBase:
             for e in json.loads(ex_file.read_text(encoding="utf-8")):
                 self.exercises[e["id"]] = e
                 text = (f"{e['name']}. Works: {', '.join(e['muscles'])}. Equipment: {', '.join(e['equipment'])}. "
-                        f"Level: {e['level']}. Cues: {e['cues']} Common mistakes: {e['mistakes']}")
+                        f"Level: {e['level']}. Cues: {' '.join(steps_of(e, limit=500))}"
+                        + (f" Common mistakes: {e['mistakes']}" if e["mistakes"] else ""))
                 self.docs.append(Doc(e["id"], e["name"], text, "exercise", e))
         g_file = directory / "guides.json"
         if g_file.exists():
             for g in json.loads(g_file.read_text(encoding="utf-8")):
                 self.docs.append(Doc(g["id"], g["title"], g["text"], "guide", g))
-        self._names = {" ".join(tokenize(n.replace("-", " "))): e for e in self.exercises.values()
-                       for n in (e["id"], e["name"], *e["aliases"])}
+        self._names: dict[str, dict] = {}
+        self._exact: dict[str, dict] = {}
+        for e in self.exercises.values():
+            for n in (e["name"], e["id"], *e["aliases"]):
+                self._exact.setdefault(n.lower(), e)
+                self._names.setdefault(" ".join(tokenize(n.replace("-", " "))), e)
+        self._aliases = [(n, e) for n, e in self._exact.items() if n != e["id"] or "-" not in n]
         p_file = directory / "plans.json"
         self.plans: list[dict] = json.loads(p_file.read_text(encoding="utf-8")) if p_file.exists() else []
         self.k1, self.b = k1, b
         texts = []
         for d in self.docs:
             extra = " ".join(d.data.get("aliases", [])) + " " + d.title
-            texts.append(tokenize(d.text + " " + extra + " " + extra))
+            # Exercises are found by name, muscle and equipment. Their long steps would hide the training notes.
+            body = f"{' '.join(d.data['muscles'])} {' '.join(d.data['equipment'])} {d.data['level']}" if d.kind == "exercise" else d.text
+            texts.append(tokenize(body + " " + extra + " " + extra))
         self._vocab = {t for text in texts for t in text}
         self._tf = [Counter(self._whole(t) for t in text) for text in texts]
         self._len = [sum(tf.values()) for tf in self._tf]
@@ -95,6 +144,7 @@ class KnowledgeBase:
 
     def search(self, query: str, k: int = 3, min_score: float = 1.0) -> list[tuple[Doc, float]]:
         q = self.tokens(query)
+        named = self._named_in(q)
         scored = []
         for i, tf in enumerate(self._tf):
             s = 0.0
@@ -103,15 +153,30 @@ class KnowledgeBase:
                     continue
                 f = tf[t]
                 s += self._idf[t] * f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * self._len[i] / self._avg))
+            if self.docs[i].kind == "exercise":
+                words = [t for t in dict.fromkeys(q) if t not in _GENERIC]
+                if sum(t in tf for t in words) < min(2, len(words)) and self.docs[i].id not in named:
+                    continue  # with this many names, one shared word means little ("skipping the gym")
+                s *= 1.3 if self.docs[i].data["common"] else 1
             if s >= min_score:
                 scored.append((self.docs[i], s))
-        scored.sort(key=lambda x: -x[1])
+        scored.sort(key=lambda x: (named.get(x[0].id, len(named)), -x[1]))
         return scored[:k]
+
+    def _named_in(self, words: list[str]) -> dict[str, int]:
+        """Exercises whose full name is in the query, longest name first, with their rank."""
+        found = {}
+        for n in range(min(8, len(words)), 0, -1):
+            for i in range(len(words) - n + 1):
+                e = self._names.get(" ".join(words[i:i + n]))
+                if e:
+                    found.setdefault(e["id"], len(found))
+        return found
 
     def find_exact(self, name: str) -> dict | None:
         """The exercise with this id, name or alias, in either language. Never guesses."""
         key = " ".join(tokenize(name.replace("-", " ")))
-        return self._names.get(key) if key else None
+        return self._exact.get(name.lower().strip()) or (self._names.get(key) if key else None)
 
     def find_exercise(self, name: str) -> dict | None:
         """Exact-ish lookup by id, name or alias, then fall back to search."""
@@ -125,8 +190,7 @@ class KnowledgeBase:
         """Find the longest exercise alias that appears in free text."""
         low = f" {text.lower()} "
         best, best_len = None, 0
-        for e in self.exercises.values():
-            for a in [e["name"].lower(), *[x.lower() for x in e["aliases"]]]:
-                if re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", low) and len(a) > best_len:
-                    best, best_len = e, len(a)
+        for a, e in self._aliases:
+            if len(a) > best_len and a in low and re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", low):
+                best, best_len = e, len(a)
         return best

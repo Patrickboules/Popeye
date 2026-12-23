@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from gym_harness.arabic import is_arabic
-from gym_harness.retrieval import KnowledgeBase
+from gym_harness.library_builder import LibraryBuilder
+from gym_harness.retrieval import LIFTING, KnowledgeBase
 
 DIR = Path(__file__).parent.parent / "knowledge"
 EXERCISES = json.loads((DIR / "exercises.json").read_text(encoding="utf-8"))
@@ -15,8 +16,43 @@ IDS = {e["id"] for e in EXERCISES}
 kb = KnowledgeBase()
 
 
-def test_library_size():
-    assert (len(EXERCISES), len(PLANS)) == (57, 8)
+def test_library_holds_every_source_exercise():
+    source = json.loads((DIR / "free_exercise_db.json").read_text(encoding="utf-8"))
+    assert {e["name"] for e in EXERCISES} == {e["name"] for e in source}
+    assert (len(EXERCISES), len(PLANS)) == (897, 8)
+
+
+def test_library_file_matches_its_sources():
+    assert LibraryBuilder(DIR).build() == EXERCISES
+
+
+def test_every_name_leads_to_its_own_exercise():
+    wrong = [(n, e["id"]) for e in EXERCISES for n in (e["id"], e["name"], *e["aliases"]) if kb.find_exact(n)["id"] != e["id"]]
+    assert wrong == []
+
+
+def test_common_exercises_come_first():
+    first = [e["id"] for e in EXERCISES[:60]]
+    assert {"barbell-squat", "pushups", "pullups", "romanian-deadlift"} <= set(first)
+    assert all(e["category"] in LIFTING for e in EXERCISES[:40])
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Barbell back squat", "barbell-squat"), ("squat", "barbell-squat"), ("سكوات", "barbell-squat"), ("بنش", "barbell-bench-press-medium-grip"),
+    ("Chest-supported row", "dumbbell-incline-row"), ("RDL", "romanian-deadlift"), ("Bulgarian split squat", "split-squat-with-dumbbells"),
+    ("arnold press", "arnold-dumbbell-press"), ("skull crusher", "ez-bar-skullcrusher"), ("push-up", "pushups"), ("عقلة", "pullups"),
+])
+def test_everyday_names_still_work(old, new):
+    assert kb.find_exact(old)["id"] == new
+
+
+@pytest.mark.parametrize("name,setup", [
+    ("Pullups", ["pull-up bar"]), ("Pushups", ["bodyweight"]), ("Dumbbell Bench Press", ["dumbbell", "bench"]),
+    ("Barbell Squat", ["barbell", "rack"]), ("Goblet Squat", ["kettlebell"]), ("Hammer Curls", ["dumbbell"]), ("Sled Push", ["sled"]),
+    ("Dips - Triceps Version", ["dip bars"]), ("Hanging Leg Raise", ["pull-up bar"]), ("Trap Bar Deadlift", ["trap bar"]),
+])
+def test_setups_name_what_is_really_needed(name, setup):
+    assert setup in kb.find_exact(name)["setups"]
 
 
 def test_ids_and_names_are_unique():
@@ -28,9 +64,10 @@ def test_ids_and_names_are_unique():
 
 @pytest.mark.parametrize("e", EXERCISES, ids=lambda e: e["id"])
 def test_exercise_is_complete(e):
-    assert e["cues"] and e["mistakes"] and e["muscles"] and e["level"] in ("beginner", "intermediate", "advanced")
+    assert e["cues"] and e["muscles"] and "mistakes" in e and e["level"] in ("beginner", "intermediate", "advanced")
     assert e.get("pattern") in {"squat", "hinge", "lunge", "horizontal push", "vertical push", "horizontal pull",
-                                "vertical pull", "isolation", "core"}
+                                "vertical pull", "isolation", "core", "olympic", "jump", "carry", "cardio", "stretch"}
+    assert len(e["cues_ar"].split("\n")) >= 2 and is_arabic(e["cues_ar"]) and not re.search(r"[A-Za-z]", e["cues_ar"])
     assert e.get("ppl") in ("push", "pull", "legs", "core") and e.get("side") in ("anterior", "posterior", "core")
     assert any(is_arabic(a) for a in e["aliases"])
     assert e["alternatives"] and set(e["alternatives"]) <= IDS - {e["id"]}
@@ -47,9 +84,9 @@ def test_plan_is_complete(p):
 
 
 @pytest.mark.parametrize("query,exercise", [
-    ("سكوات", "back-squat"), ("السكوات", "back-squat"), ("بالسكوات", "back-squat"), ("والسكوات", "back-squat"),
-    ("للسكوات", "back-squat"), ("بنش برس", "bench-press"), ("البنش", "bench-press"), ("القرفصاء", "back-squat"),
-    ("ازاي العب السكوات صح", "back-squat"), ("الرفعة المميتة", "deadlift"), ("سمانة", "standing-calf-raise"),
+    ("سكوات", "barbell-squat"), ("السكوات", "barbell-squat"), ("بالسكوات", "barbell-squat"), ("والسكوات", "barbell-squat"),
+    ("للسكوات", "barbell-squat"), ("بنش برس", "barbell-bench-press-medium-grip"), ("البنش", "barbell-bench-press-medium-grip"), ("القرفصاء", "barbell-squat"),
+    ("ازاي العب السكوات صح", "barbell-squat"), ("الرفعة المميتة", "barbell-deadlift"), ("سمانة", "standing-calf-raises"),
 ])
 def test_exercise_is_found_in_arabic(query, exercise):
     assert exercise in [d.id for d, _ in kb.search(query, k=3)]
