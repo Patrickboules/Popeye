@@ -103,8 +103,7 @@ document.getElementById("f").onsubmit = async (e) => {
     pending.remove();
     const asked = (j.tools || []).some(t => t.name === "ask_popeye");
     const by = !asked ? "" : j.source === "writer" ? "written by the small model" : "the small model didn't pass the checks, so Qwen wrote this";
-    const tools = (j.tools || []).filter(t => t.name !== "ask_popeye").map(t => t.name).join(", ");
-    add(j.reply || j.error, "bot", [j.model && nameOf(j.model), by, j.warning && "checks found: " + j.warning, tools && "tools: " + tools, j.safety && "safety: " + j.safety, j.latency_s != null && j.latency_s + "s"].filter(Boolean).join(" · "));
+    add(j.reply || j.error, "bot", [j.model && nameOf(j.model), by, j.safety && "safety: " + j.safety, j.latency_s != null && j.latency_s + "s"].filter(Boolean).join(" · "));
   } catch (err) { pending.textContent = "Couldn't reach the server."; }
   busy(false);
 };

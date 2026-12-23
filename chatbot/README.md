@@ -26,7 +26,7 @@ How a coaching question is answered:
 2. Code puts that context, unchanged, in the small model's own training format (`writer.py`). Only
    POPEYE was trained with a context block; the other two get the facts after the question.
 3. The small model writes the answer. If the checks find a problem it tries once more, and the better answer is shown
-   with a note saying what the checks found. `--fallback` lets the helper model answer instead.
+   anyway. What the checks found is saved in `traces.jsonl`, not shown on the page. `--fallback` lets the helper model answer instead.
 
 The context each answer was written from is saved in `traces.jsonl`.
 

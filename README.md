@@ -148,7 +148,7 @@ To pretrain the model, follow [`notebooks/colab_pretrain.ipynb`](notebooks/colab
 - **This is not medical advice.** The chatbot can be wrong. See a doctor or physiotherapist about pain
   or injuries.
 - **The small models still make mistakes.** They can ignore their context, mix up exercises or give wrong technique, and
-  the checks don't catch everything. An answer that fails a check is shown with a note; start with `--fallback` to let the
+  the checks don't catch everything. An answer that fails a check is still shown; start with `--fallback` to let the
   helper model answer instead.
 - The Arabic safety phrases and exercise steps still need checking by a fluent speaker, and the exercises and plans by a
   qualified trainer.
