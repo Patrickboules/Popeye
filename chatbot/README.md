@@ -1,29 +1,42 @@
 # Popeye chatbot harness
 
-A gym chatbot harness. For now it runs on a larger ready-made model, `Qwen/Qwen3.5-4B` in
-4-bit, until the small Popeye model (`AhmedYasserEssam/popeye-fitness-sft-v2-lora`, a LoRA on
-`AhmedYasserEssam/popeye-base-125m`) is good enough to take over. The harness itself uses only
-the Python standard library; the packages in `requirements.txt` are for running a real model.
+A gym chatbot harness with three small fine-tuned models to choose from: POPEYE 125M, Qwen2.5 0.5B and JAIS 256M.
+A larger helper model runs behind each of them: it follows the chat, reads the knowledge base and writes the context, and
+the small model writes the coaching answers. The harness itself uses only the Python standard library; the packages in
+`requirements.txt` are for running real models.
 
 ## Switching models
 
-Each model has a preset in `gym_harness/presets.py` with the settings that suit it.
+Pick a model from the menu in the web page, or start with `--model <name>` (or `GYM_MODEL=<name>`). Chats, the workout
+log and plans stay when you switch. The default is `DEFAULT` in `gym_harness/presets.py`.
 
-| | `qwen` (default) | `popeye` |
+| Menu | `--model` | The small model on its own |
 |---|---|---|
-| Runs on | NVIDIA GPU | CPU |
-| Prompt | the model's chat template | Popeye's training format |
-| Sees chat history | yes | no |
-| Who picks tools and looks up notes | the model | fixed rules (`router.py`) |
-| Who writes replies | the model | tools and the library first, then the model |
-| Workout plans | yes | no |
+| POPEYE 125M (default) | `popeye-qwen` | `popeye` |
+| Qwen2.5 0.5B | `qwen-gym-qwen` | `qwen-gym` |
+| JAIS 256M | `jais-gym-qwen` | `jais-gym` |
 
-* One run: `--model popeye`, or set `GYM_MODEL=popeye`.
-* For good: set `DEFAULT = "popeye"` in `presets.py`. If you've retrained it, also point
-  `MODELS["popeye"]` at the new version.
-* If the new Popeye can use notes, add `--policy model --context-in-prompt` to try that.
+Not in the menu: `popeye-lora` (the older POPEYE from the three-model comparison; private, so you need access and
+`hf auth login`).
 
-With `qwen` (`--policy agent`) the model runs the conversation: it decides when to log a workout,
+How a coaching question is answered:
+
+1. The helper model reads the knowledge base, rewrites the message as a full question and writes the context for it. Code checks that
+   context against the library and sends mistakes back, at most twice. A search it already made is refused.
+2. Code puts that context, unchanged, in the small model's own training format (`writer.py`). Only
+   POPEYE was trained with a context block; the other two get the facts after the question.
+3. The small model writes the answer. If the checks find a problem it tries once more, and the better answer is shown
+   with a note saying what the checks found. `--fallback` lets the helper model answer instead.
+
+The context each answer was written from is saved in `traces.jsonl`.
+
+The helper model writes the replies about plans, logging, calculations, food, injuries, greetings and off-topic messages,
+and anything in Standard Arabic, because the small models weren't trained for those.
+
+JAIS's code predates transformers 5, so `JaisAdapter` loads its weights itself. On the 460 test questions the losses
+match the training notebooks: JAIS 2.881 (2.882), Qwen2.5 1.948 (1.947).
+
+With `--policy agent` (the menu models use it) the helper model runs the conversation: it decides when to log a workout,
 calculate something or search the notes, and words every reply itself. The code only
 steps in where a small model isn't reliable:
 
@@ -86,7 +99,12 @@ knows training.
    calories. If the model can emit `<tool>{"name": ..., "args": {...}}</tool>`, those
    calls run too (up to 2 rounds).
 3. **Retrieval** (`retrieval.py`). BM25 over `knowledge/exercises.json` and
-   `knowledge/guides.json`. Example plans are in `knowledge/plans.json`. Add your own entries in the same shape.
+   `knowledge/guides.json`. Example plans are in `knowledge/plans.json`. Add your own guides and plans in the same shape.
+   `exercises.json` is built, so don't edit it by hand. Its sources are `free_exercise_db.json` (897 English exercises from
+   [free-exercise-db](https://github.com/yuhonas/free-exercise-db), public domain), `free_exercise_db_ar.json` (their Egyptian
+   Arabic names and steps) and `common_exercises.json` (the popular ones, listed first, with everyday names and common mistakes).
+   After changing one of them, run `python -m gym_harness.library_builder`.
+   See [knowledge/README.md](knowledge/README.md) for the format of each file.
 4. **Prompt** (`prompt.py`). Uses the tokenizer's chat template if it has one, otherwise
    a `### System / ### User / ### Assistant` format. **Match this to your SFT format.**
 5. **Model** (`adapters.py`). LoRA, plain HF checkpoint, HTTP server, or any Python function.
@@ -113,7 +131,7 @@ python -m gym_harness serve
 python -m gym_harness serve --model echo
 ```
 
-Other model options: `popeye`, `lora:<path>`, `hf:<path>`, `hf-4bit:<path>`, `http:<openai-compatible /v1/completions url>`,
+Other model options: the names above, `lora:<path>`, `hf:<path>`, `hf-4bit:<path>`, `http:<openai-compatible /v1/completions url>`,
 `http-simple:<url>` (`{"prompt"}` in, `{"text"}` out), `py:my_module:generate`.
 
 Flags worth knowing: `--policy model` to let the model write every reply,
@@ -135,7 +153,7 @@ returns `{"reply", "session_id", "safety", "tools", "references", "latency_s"}`.
 ```bash
 python -m pytest tests                     # unit tests, no model needed
 python evals/run_evals.py --model echo     # harness behaviour
-python evals/run_evals.py --model qwen --out evals/report_qwen.json
+python evals/run_evals.py --model popeye-qwen --out evals/report_popeye_qwen.json
 ```
 
 The eval set (`evals/cases.jsonl`, 31 cases, plus 29 that only run with `--policy agent`) checks safety routing,

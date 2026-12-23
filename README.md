@@ -11,7 +11,7 @@ parts of the project:
 ## Try the chatbot
 
 You need Python 3.11 or newer and an NVIDIA GPU. It was tested on an RTX 4060 laptop GPU (8 GB) with
-WSL 2, where replies take about 5 to 50 seconds.
+WSL 2, where exercise answers took about 60 to 80 seconds in the latest tests.
 
 ```bash
 git clone https://github.com/Patrickboules/Popeye.git
@@ -29,28 +29,37 @@ Some things to ask:
 - `I squatted 100kg for 3 sets of 5 today`
 - `عايز جدول تمرين ٣ أيام في الجيم، مبتدئ وعايز اضخم ومعنديش إصابات`
 
-No GPU? `python -m gym_harness serve --model popeye` runs the small POPEYE model on the CPU, without
-workout plans. Its weights are private for now, so you need access from the team and `hf auth login`.
+Use the menu at the top of the page to choose which of our three fine-tuned models writes the coaching answers:
+POPEYE, Qwen2.5 0.5B or JAIS. A larger helper model runs behind them: it follows the chat, reads the knowledge base,
+writes the context for them and handles plans.
+
+No GPU? `python -m gym_harness serve --model popeye` (or `qwen-gym`, `jais-gym`) runs a small model on its own, more
+slowly and without workout plans.
 See [chatbot/README.md](chatbot/README.md) for settings, the API and how it works.
 
 ## How the chatbot works
 
-The language model runs the conversation: it chooses the tools and writes the replies. Code checks
-the parts where a small model makes mistakes.
+The helper model runs the conversation and chooses the tools. For exercise questions it reads the knowledge base, writes
+the facts as context, and the small model you picked writes the answer. Code checks both steps.
 
 ```mermaid
 flowchart LR
     U[User message] --> S{Safety rules}
     S -->|crisis or emergency| F[Fixed safe reply]
-    S -->|everything else| M[Language model]
-    M <--> T[Tools: notes, plans,<br>workout log, calculators]
-    T <--> D[(Gym notes and SQLite)]
-    M --> C{Checks: plan, saved claims,<br>unsafe advice}
-    C -->|problem| M
+    S -->|everything else| M[Helper model]
+    M <--> T[Tools: exercises, notes, plans,<br>workout log, calculators]
+    T <--> D[(Knowledge base and SQLite)]
+    M -->|exercise question| X{Context check}
+    X -->|mistake| M
+    X -->|ok| W[POPEYE, Qwen2.5 0.5B<br>or JAIS]
+    W --> C{Answer checks}
+    M -->|plans, logs, other| C
     C -->|ok| R[Reply]
 ```
 
-It includes 57 exercises with English and Arabic names, 5 training splits and 8 example plans.
+It includes 897 exercises with English and Egyptian Arabic names and steps, 5 training splits and 8 example plans.
+The exercises come from [free-exercise-db](https://github.com/yuhonas/free-exercise-db) (public domain). See
+[chatbot/knowledge/README.md](chatbot/knowledge/README.md) for the files and how to edit them.
 
 ## The POPEYE model
 
@@ -126,6 +135,9 @@ To pretrain the model, follow [`notebooks/colab_pretrain.ipynb`](notebooks/colab
 |---|---|---|
 | Fitness base model | `AhmedYasserEssam/popeye-base-125m` | private |
 | Fitness LoRA | `AhmedYasserEssam/popeye-fitness-sft-v2-lora` | private |
+| Fitness POPEYE with context | [`PatrickBLB/popeye-125m-gym-context-sft`](https://huggingface.co/PatrickBLB/popeye-125m-gym-context-sft) | public |
+| Qwen2.5 0.5B fitness LoRA | [`PatrickBLB/qwen2.5-0.5b-instruct-gym-lora`](https://huggingface.co/PatrickBLB/qwen2.5-0.5b-instruct-gym-lora) | public |
+| JAIS 256M fitness LoRA | [`PatrickBLB/jais-256m-chat-gym-lora`](https://huggingface.co/PatrickBLB/jais-256m-chat-gym-lora) | public |
 | Pretraining data | [`PatrickBLB/2B_Arabic_english`](https://huggingface.co/datasets/PatrickBLB/2B_Arabic_english) | public |
 | Fitness questions | [`PatrickBLB/gym_exercise_qa`](https://huggingface.co/datasets/PatrickBLB/gym_exercise_qa) | public |
 
@@ -133,6 +145,9 @@ To pretrain the model, follow [`notebooks/colab_pretrain.ipynb`](notebooks/colab
 
 - **This is not medical advice.** The chatbot can be wrong. See a doctor or physiotherapist about pain
   or injuries.
-- The Arabic safety phrases still need checking by a fluent speaker, and the exercises and plans by a
+- **The small models still make mistakes.** They can ignore their context, mix up exercises or give wrong technique, and
+  the checks don't catch everything. An answer that fails a check is shown with a note; start with `--fallback` to let the
+  helper model answer instead.
+- The Arabic safety phrases and exercise steps still need checking by a fluent speaker, and the exercises and plans by a
   qualified trainer.
 - There is no login, so the chatbot is for local use, not a public website.
