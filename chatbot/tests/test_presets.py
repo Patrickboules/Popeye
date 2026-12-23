@@ -38,7 +38,7 @@ def test_default_is_the_4bit_larger_model(monkeypatch):
 
 
 def test_env_variable_switches_back_to_popeye(monkeypatch):
-    monkeypatch.setenv("GYM_MODEL", "popeye")
+    monkeypatch.setenv("GYM_MODEL", "popeye-v1")
     spec_, cfg = settings(make_parser().parse_args(["chat"]))
     assert spec_ == "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora"
     m = ChatModel("ok")

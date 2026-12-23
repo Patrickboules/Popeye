@@ -64,6 +64,10 @@ class KnowledgeBase:
                        for n in (e["id"], e["name"], *e["aliases"])}
         p_file = directory / "plans.json"
         self.plans: list[dict] = json.loads(p_file.read_text(encoding="utf-8")) if p_file.exists() else []
+        # The same exercises as POPEYE v2's training catalog knows them (free-exercise-db + Arabic glossary), by our id.
+        c_file = directory / "popeye_catalog.json"
+        self.catalog: dict[str, dict] = ({c["id"]: c for c in json.loads(c_file.read_text(encoding="utf-8"))}
+                                         if c_file.exists() else {})
         self.k1, self.b = k1, b
         texts = []
         for d in self.docs:

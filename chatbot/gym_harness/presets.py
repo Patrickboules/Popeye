@@ -1,7 +1,7 @@
 """Named models, each with the harness settings that suit it.
 
 To change the default model, change ``DEFAULT``. To try a retrained Popeye, point
-``MODELS["popeye"]`` at it, or pass its spec directly (``--model lora:<path>``).
+``MODELS["popeye"]`` at it, or pass its spec directly (``--model cad:<path>``, or ``lora:<path>`` for a v1-style LoRA).
 """
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ DEFAULT = "qwen"
 
 MODELS = {
     "qwen": "hf-4bit:Qwen/Qwen3.5-4B",
-    "popeye": "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora",
+    # POPEYE v2: full fine-tune that answers from retrieved exercise context, pinned to the tested revision.
+    "popeye": "cad:PatrickBLB/popeye-125m-gym-context-sft@1875cc1353e881ace5141edfef44ab599a1a4f69",
+    "popeye-v1": "lora:AhmedYasserEssam/popeye-fitness-sft-v2-lora",
 }
 
 QWEN_SYSTEM = """You are a friendly gym and fitness coach in an app called Popeye. Never call the user Popeye; you don't know their name.
@@ -94,15 +96,19 @@ You: الإحماء يهيئ العضلات والمفاصل للمجهود. ا�
 def config_for(name: str, **overrides) -> tuple[str, HarnessConfig]:
     """The model spec and settings for a preset name or a raw spec such as ``hf:<path>``.
 
-    Raw specs get the Popeye settings. Overrides that are ``None`` are ignored; the rest
-    replace the preset's value, in ``HarnessConfig`` or in its ``GenParams``.
+    Raw specs get the Popeye v1 settings, or v2's for ``cad:`` specs. Overrides that are ``None`` are ignored;
+    the rest replace the preset's value, in ``HarnessConfig`` or in its ``GenParams``.
     """
+    spec = MODELS.get(name, name)
     if name == "qwen":
         cfg = HarnessConfig(system_prompt=QWEN_SYSTEM, template="chat", answer_policy="agent",
                             max_history_turns=50, context_in_prompt=True, max_prompt_chars=24000,
                             gen=GenParams(max_new_tokens=1536, temperature=0.5, top_p=0.9))
+    elif spec.startswith("cad:"):
+        # POPEYE v2 reads exercise catalog lines as context and explains exercises from them.
+        cfg = HarnessConfig(template="popeye", context_in_prompt=True, model_explains_exercises=True, retrieval_k=3)
     else:
-        cfg = HarnessConfig()  # the defaults are Popeye's
+        cfg = HarnessConfig()  # the defaults are Popeye v1's
     given = {k: v for k, v in overrides.items() if v is not None}
     gen = {k: given.pop(k) for k in list(given) if k in GenParams.__dataclass_fields__}
-    return MODELS.get(name, name), replace(cfg, gen=replace(cfg.gen, **gen), **given)
+    return spec, replace(cfg, gen=replace(cfg.gen, **gen), **given)

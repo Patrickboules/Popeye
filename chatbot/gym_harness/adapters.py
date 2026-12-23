@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
@@ -167,6 +168,66 @@ class LoRAAdapter(HFAdapter):
         self.model = model.eval()
 
 
+class ContextAwareAdapter(HFAdapter):
+    """POPEYE v2: greedy context-aware decoding (CAD, alpha 0.5) over the model's own KV cache.
+
+    Each step runs the prompt with its ``### Context:`` block and the same prompt without it, each with its
+    own cache, and picks from ``(1 + alpha) * with - alpha * without`` so the reply leans on the context.
+    The repetition penalty only counts tokens the model wrote: on the prompt it would punish copying the
+    context. ``model.generate()`` can't be used, because transformers 5.x passes a Cache object POPEYE's
+    remote code doesn't accept. Same loop as the model card and ``ContextSFT._generate``.
+    """
+
+    CONTEXT = re.compile(r"### Context:\n.*?\n\n(?=### )", re.S)
+
+    def __init__(self, model_path: str, revision: str | None = None, alpha: float = 0.5, device: str | None = None):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        device = device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+        self.tok = AutoTokenizer.from_pretrained(model_path, revision=revision, trust_remote_code=True)
+        self.model = AutoModelForCausalLM.from_pretrained(model_path, revision=revision, trust_remote_code=True)
+        self.model.to(device).eval()
+        self.alpha = alpha
+
+    @classmethod
+    def without_context(cls, prompt: str) -> str:
+        return cls.CONTEXT.sub("", prompt, count=1)
+
+    def generate(self, prompt: str, params: GenParams) -> str:
+        import torch
+
+        ids = self.tok.encode(prompt, add_special_tokens=False)
+        plain = self.tok.encode(self.without_context(prompt), add_special_tokens=False)
+        cad = self.alpha > 0 and len(plain) < len(ids)
+        if cad and len(ids) + params.max_new_tokens > self.context_size:
+            ids, cad = plain, False  # the context doesn't fit next to the reply: answer without it
+        ids = ids[-(self.context_size - params.max_new_tokens):]
+        device = self.model.device
+        step, plain_step, cache, plain_cache, new = torch.tensor([ids], device=device), None, None, None, []
+        if cad:
+            plain_step = torch.tensor([plain], device=device)
+        with torch.no_grad():
+            for _ in range(params.max_new_tokens):
+                out = self.model(input_ids=step, past_key_values=cache, use_cache=True)
+                logits, cache = out.logits[0, -1].float(), out.past_key_values
+                if cad:
+                    out = self.model(input_ids=plain_step, past_key_values=plain_cache, use_cache=True)
+                    plain_cache = out.past_key_values
+                    logits = (1 + self.alpha) * logits - self.alpha * out.logits[0, -1].float()
+                if new:
+                    seen = torch.tensor(sorted(set(new)), device=device)
+                    prev = logits[seen]
+                    logits[seen] = torch.where(prev > 0, prev / params.repetition_penalty, prev * params.repetition_penalty)
+                token = int(logits.argmax())
+                if token == self.tok.eos_token_id:
+                    break
+                new.append(token)
+                step = plain_step = torch.tensor([[token]], device=device)
+        text = self.tok.decode(new, skip_special_tokens=True).strip()
+        return _apply_stop(text, params.stop)
+
+
 class HTTPAdapter:
     """Model behind an HTTP server.
 
@@ -222,11 +283,15 @@ class EchoAdapter:
 def build_adapter(spec: str) -> ModelAdapter:
     """Build an adapter from a short spec string.
 
-    ``echo`` | ``hf:<path>`` | ``hf-4bit:<path>`` | ``lora:<adapter repo or path>`` | ``http:<url>`` | ``http-simple:<url>`` | ``py:<module:function>``
+    ``echo`` | ``hf:<path>`` | ``hf-4bit:<path>`` | ``lora:<adapter repo or path>`` | ``cad:<repo or path>[@revision]`` |
+    ``http:<url>`` | ``http-simple:<url>`` | ``py:<module:function>``
     """
     kind, _, arg = spec.partition(":")
     if kind == "echo":
         return EchoAdapter()
+    if kind == "cad":
+        path, _, revision = arg.partition("@")
+        return ContextAwareAdapter(path, revision or None)
     if kind == "hf":
         return HFAdapter(arg)
     if kind == "hf-4bit":

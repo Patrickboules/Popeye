@@ -29,8 +29,9 @@ Some things to ask:
 - `I squatted 100kg for 3 sets of 5 today`
 - `عايز جدول تمرين ٣ أيام في الجيم، مبتدئ وعايز اضخم ومعنديش إصابات`
 
-No GPU? `python -m gym_harness serve --model popeye` runs the small POPEYE model on the CPU, without
-workout plans. Its weights are private for now, so you need access from the team and `hf auth login`.
+No GPU? `python -m gym_harness serve --model popeye` runs the small POPEYE model (v2, public weights) on
+the CPU, without workout plans. `--model popeye-v1` runs the earlier LoRA version, whose weights are
+private, so it needs access from the team and `hf auth login`.
 See [chatbot/README.md](chatbot/README.md) for settings, the API and how it works.
 
 ## How the chatbot works
@@ -118,7 +119,7 @@ python -m pytest tests
 python evals/run_evals.py --model echo
 ```
 
-To pretrain the model, follow [`notebooks/colab_pretrain.ipynb`](notebooks/colab_pretrain.ipynb).
+To pretrain the model, follow [`notebooks/pretrain.ipynb`](notebooks/pretrain.ipynb).
 
 ## Models and data
 
@@ -126,8 +127,10 @@ To pretrain the model, follow [`notebooks/colab_pretrain.ipynb`](notebooks/colab
 |---|---|---|
 | Fitness base model | `AhmedYasserEssam/popeye-base-125m` | private |
 | Fitness LoRA | `AhmedYasserEssam/popeye-fitness-sft-v2-lora` | private |
+| Fitness model v2 (answers from retrieved context) | [`PatrickBLB/popeye-125m-gym-context-sft`](https://huggingface.co/PatrickBLB/popeye-125m-gym-context-sft) | public |
 | Pretraining data | [`PatrickBLB/2B_Arabic_english`](https://huggingface.co/datasets/PatrickBLB/2B_Arabic_english) | public |
 | Fitness questions | [`PatrickBLB/gym_exercise_qa`](https://huggingface.co/datasets/PatrickBLB/gym_exercise_qa) | public |
+| Fitness questions with retrieved context | [`PatrickBLB/gym_exercise_qa_context`](https://huggingface.co/datasets/PatrickBLB/gym_exercise_qa_context) | public |
 
 ## Limits
 

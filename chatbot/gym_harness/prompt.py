@@ -1,11 +1,13 @@
 """Prompt building.
 
 Your SFT data used some prompt format. Match it here, or the model will see text
-that looks nothing like its training data. Three options:
+that looks nothing like its training data. Four options:
 
 * ``template="chat"``: use the tokenizer's chat template (best if you trained with one).
 * ``template="plain"``: the ``### System / ### User / ### Assistant`` format below, which is
   exactly what Popeye was fine-tuned on.
+* ``template="popeye"``: the same, with the notes as a ``### Context:`` block of catalog lines, which is
+  what POPEYE v2 was fine-tuned on (``ContextPrompt`` in ``src/popeye/training/context_sft.py``).
 * A custom format string with ``{system}``, ``{context}``, ``{history}`` and ``{user}``.
 """
 from __future__ import annotations
@@ -43,9 +45,15 @@ def render_context(tool_results: list[str], references: list[str]) -> str:
     return "".join(parts)
 
 
+def render_catalog(lines: list[str]) -> str:
+    """POPEYE v2's context block. Left out entirely, blank line included, when there is nothing in it."""
+    return "### Context:\n" + "\n".join(lines) + "\n\n" if lines else ""
+
+
 def build_prompt(template: str, system: str, history: list[dict], user: str, tool_results: list[str],
                  references: list[str], chat_fn=None) -> str:
-    context = render_context(tool_results, references)
+    # POPEYE v2 only knows catalog lines as context: tool results are left out (the grounded policy shows them itself).
+    context = render_catalog(references) if template == "popeye" else render_context(tool_results, references)
     if template == "chat":
         if chat_fn is not None:
             sys = system + ("\n\n" + context.strip() if context else "")
@@ -54,5 +62,5 @@ def build_prompt(template: str, system: str, history: list[dict], user: str, too
             if rendered:
                 return rendered
         template = "plain"  # model has no chat template: fall back
-    fmt = PLAIN if template == "plain" else template
+    fmt = PLAIN if template in ("plain", "popeye") else template
     return fmt.format(system=system, context=context, history=render_history(history), user=user)

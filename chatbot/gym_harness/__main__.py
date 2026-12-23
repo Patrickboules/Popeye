@@ -2,7 +2,8 @@
 
     python -m gym_harness chat                     # default model (see presets.py)
     python -m gym_harness serve --port 8000
-    python -m gym_harness chat  --model popeye     # the small Popeye model
+    python -m gym_harness chat  --model popeye     # the small Popeye model (v2)
+    python -m gym_harness chat  --model popeye-v1  # the earlier Popeye LoRA
     python -m gym_harness chat  --model echo        # no model, to try the pipeline
 """
 from __future__ import annotations
@@ -36,10 +37,11 @@ def make_parser() -> argparse.ArgumentParser:
                                 epilog="Settings you leave out come from the model's preset in presets.py.")
     p.add_argument("command", choices=["chat", "serve"])
     p.add_argument("--model", default=os.environ.get("GYM_MODEL", DEFAULT),
-                   help="qwen | popeye | echo | lora:<adapter> | hf:<path> | hf-4bit:<path> | http:<url> | http-simple:<url> | py:<module:function>")
+                   help="qwen | popeye | popeye-v1 | echo | lora:<adapter> | cad:<path>[@revision] | hf:<path> | hf-4bit:<path> | "
+                        "http:<url> | http-simple:<url> | py:<module:function>")
     p.add_argument("--template", default=os.environ.get("GYM_TEMPLATE"),
-                   help="plain (### User / ### Assistant, best fit for Popeye), chat (tokenizer chat template), "
-                        "or a format string")
+                   help="plain (### User / ### Assistant, best fit for Popeye v1), popeye (the same with a ### Context "
+                        "block, for Popeye v2), chat (tokenizer chat template), or a format string")
     p.add_argument("--policy", choices=["grounded", "model", "agent"],
                    help="grounded: answer from tools and the knowledge base when they cover the question; "
                         "model: always let the model write the reply; "

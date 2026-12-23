@@ -1,8 +1,10 @@
 # Popeye chatbot harness
 
 A gym chatbot harness. For now it runs on a larger ready-made model, `Qwen/Qwen3.5-4B` in
-4-bit, until the small Popeye model (`AhmedYasserEssam/popeye-fitness-sft-v2-lora`, a LoRA on
-`AhmedYasserEssam/popeye-base-125m`) is good enough to take over. The harness itself uses only
+4-bit, until the small Popeye model is good enough to take over. `--model popeye` runs Popeye v2
+(`PatrickBLB/popeye-125m-gym-context-sft`, public: a full fine-tune that answers from retrieved exercise
+context, with context-aware decoding); `--model popeye-v1` runs the earlier LoRA
+(`AhmedYasserEssam/popeye-fitness-sft-v2-lora` on `AhmedYasserEssam/popeye-base-125m`). The harness itself uses only
 the Python standard library; the packages in `requirements.txt` are for running a real model.
 
 ## Switching models
@@ -113,7 +115,7 @@ python -m gym_harness serve
 python -m gym_harness serve --model echo
 ```
 
-Other model options: `popeye`, `lora:<path>`, `hf:<path>`, `hf-4bit:<path>`, `http:<openai-compatible /v1/completions url>`,
+Other model options: `popeye`, `popeye-v1`, `cad:<path>[@revision]`, `lora:<path>`, `hf:<path>`, `hf-4bit:<path>`, `http:<openai-compatible /v1/completions url>`,
 `http-simple:<url>` (`{"prompt"}` in, `{"text"}` out), `py:my_module:generate`.
 
 Flags worth knowing: `--policy model` to let the model write every reply,

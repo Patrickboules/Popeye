@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 
 from .adapters import EchoAdapter, GenParams, ModelAdapter
 from .arabic import is_arabic, language_of, normalize
+from .catalog import CatalogContext
 from .plans import before_typed_plan, check_plan, drop_repeats, format_plan, injury_note, parse_plan, show_plan, typed_plan
 from .prompt import DEFAULT_SYSTEM, TOOL_INSTRUCTIONS, build_prompt
 from .retrieval import KnowledgeBase
@@ -43,6 +44,9 @@ class HarnessConfig:
     #   automatic notes. Needs a model with a chat template that supports tools.
     answer_policy: str = "grounded"
     grounded_min_score: float = 4.5    # BM25 score a knowledge hit needs to answer directly
+    # POPEYE v2 was fine-tuned to explain exercises from catalog context, so the grounded policy leaves
+    # exercise questions to it (no exercise_info tool, no exercise note) and still answers the rest itself.
+    model_explains_exercises: bool = False
     allow_model_tool_calls: bool = False  # Popeye was not trained to emit <tool> calls
     max_tool_rounds: int = 2
     agent_tool_rounds: int = 6
@@ -79,6 +83,7 @@ class Harness:
         if self.cfg.answer_policy == "agent" and not hasattr(self.model, "chat_template"):
             raise ValueError("The agent policy needs a model with a chat template (hf: or hf-4bit:).")
         self.kb = kb or KnowledgeBase()
+        self.catalog = CatalogContext(self.kb)
         self.tools = Toolbox(self.kb, store or WorkoutStore(":memory:"))
 
     def session(self, user_id: str = "default", session_id: str | None = None) -> "ChatSession":
@@ -136,6 +141,8 @@ class ChatSession:
         # 1. Tools the router is confident about
         tool_results: list[str] = []
         for intent in route(user, self.h.kb):
+            if intent.name == "exercise_info" and cfg.model_explains_exercises:
+                continue
             if intent.missing:
                 tool_results.append(f"{intent.name} needs: {', '.join(intent.missing)}. Ask the user for them.")
                 res.tools.append({"name": intent.name, "args": intent.args, "result": None, "missing": intent.missing})
@@ -154,9 +161,12 @@ class ChatSession:
         if reply:
             return self._final(user, reply, res, safety, t0)
 
+        # POPEYE v2 reads its notes as the exercise catalog lines it was trained on, not as the notes' text.
+        notes = self.h.catalog.lines(user, [d for d, _ in hits]) if cfg.template == "popeye" else res.references
+
         # 3. Model, with optional model-issued tool calls
         for _ in range(cfg.max_tool_rounds + 1):
-            res.prompt = self._prompt(user, tool_results, res.references)
+            res.prompt = self._prompt(user, tool_results, notes)
             raw = self.h.model.generate(res.prompt, cfg.gen)
             calls = parse_tool_calls(raw) if cfg.allow_model_tool_calls else []
             reply = self._clean(raw)
@@ -336,7 +346,8 @@ class ChatSession:
             return ""
         # The notes are in English, and a match on everyday words alone isn't an answer.
         if (hits and hits[0][1] >= self.h.cfg.grounded_min_score and not is_arabic(user)
-                and self.h.kb.names_match(user, hits[0][0])):
+                and self.h.kb.names_match(user, hits[0][0])
+                and not (hits[0][0].kind == "exercise" and self.h.cfg.model_explains_exercises)):
             doc = hits[0][0]
             res.source = "knowledge"
             if doc.kind == "exercise":
