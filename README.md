@@ -8,6 +8,8 @@ parts of the project:
 2. **The chatbot:** a web app that explains exercises, builds and saves workout plans, logs workouts
    and answers follow-up questions.
 
+New here? Read the [short overview of how everything works](docs/overview.md).
+
 ## Try the chatbot
 
 You need Python 3.11 or newer and an NVIDIA GPU. It was tested on an RTX 4060 laptop GPU (8 GB) with
