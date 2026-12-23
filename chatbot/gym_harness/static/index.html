@@ -24,6 +24,7 @@
   form { display:flex; gap:8px; padding:14px 20px; border-top:1px solid var(--line); max-width:760px; width:100%; margin:0 auto; }
   input { flex:1; font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--ink); }
   form button { font:inherit; padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled, select:disabled { opacity:.45; cursor:not-allowed; }
   .hint { color:var(--muted); font-size:14px; }
 </style>
 </head>
@@ -73,17 +74,19 @@ function add(text, who, meta) {
 function hint() { const p = document.createElement("p"); p.className = "hint"; p.textContent = HINT; log.replaceChildren(p); }
 const post = (path, body) => fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...body, session_id:sid, user_id:uid})});
 
-const send = document.querySelector("#f button"), menu = document.getElementById("model");
+const send = document.querySelector("#f button"), menu = document.getElementById("model"), reset = document.getElementById("reset");
+// One request at a time. The box stays open for typing; Enter does nothing until the reply is here.
+function busy(on) { send.disabled = menu.disabled = reset.disabled = on; if (!on) q.focus(); }
 let current = "";
 const nameOf = id => [...menu.options].find(o => o.value === id)?.textContent || id;
 menu.onchange = async () => {
-  const wanted = menu.value; send.disabled = menu.disabled = true; log.querySelector(".hint")?.remove();
+  const wanted = menu.value; busy(true); log.querySelector(".hint")?.remove();
   const note = add(`Loading ${nameOf(wanted)}. The first time can take a few minutes, because it may need to download.`, "bot");
   try {
     const j = await (await post("/api/model", {model:wanted})).json();
     current = j.current; note.textContent = j.error || `Now using ${nameOf(current)}.`;
   } catch (err) { note.textContent = "Couldn't reach the server."; }
-  menu.value = current; send.disabled = menu.disabled = false; q.focus();
+  menu.value = current; busy(false);
 };
 (async () => {
   try {
@@ -93,7 +96,7 @@ menu.onchange = async () => {
 })();
 document.getElementById("f").onsubmit = async (e) => {
   e.preventDefault(); const text = q.value.trim(); if (!text || send.disabled) return; q.value = "";
-  log.querySelector(".hint")?.remove(); add(text, "user"); const pending = add("…", "bot"); send.disabled = menu.disabled = true;
+  log.querySelector(".hint")?.remove(); add(text, "user"); const pending = add("…", "bot"); busy(true);
   try {
     const j = await (await post("/api/chat", {message:text})).json();
     if (j.session_id) { sid = j.session_id; store.setItem("popeye_sid", sid); }
@@ -103,12 +106,16 @@ document.getElementById("f").onsubmit = async (e) => {
     const tools = (j.tools || []).filter(t => t.name !== "ask_popeye").map(t => t.name).join(", ");
     add(j.reply || j.error, "bot", [j.model && nameOf(j.model), by, j.warning && "checks found: " + j.warning, tools && "tools: " + tools, j.safety && "safety: " + j.safety, j.latency_s != null && j.latency_s + "s"].filter(Boolean).join(" · "));
   } catch (err) { pending.textContent = "Couldn't reach the server."; }
-  send.disabled = menu.disabled = false; q.focus();
+  busy(false);
 };
-document.getElementById("reset").onclick = async () => {
+reset.onclick = async () => {
   if (send.disabled) return;
-  if (sid) await post("/api/reset", {});
-  sid = null; store.removeItem("popeye_sid"); hint();
+  busy(true);
+  try {
+    if (sid) await post("/api/reset", {});
+    sid = null; store.removeItem("popeye_sid"); hint();
+  } catch (err) { add("Couldn't reach the server.", "bot"); }
+  busy(false);
 };
 (async () => {
   hint(); if (!sid) return;
