@@ -20,6 +20,16 @@ class GenParams:
     top_p: float = 0.9
     repetition_penalty: float = 1.0
     stop: list[str] = field(default_factory=list)
+    penalize_prompt: bool = True  # False: the repetition penalty ignores words copied from the prompt
+
+
+def repetition_settings(params: GenParams, prompt_length: int) -> dict:
+    if params.penalize_prompt or params.repetition_penalty == 1.0:
+        return {"repetition_penalty": params.repetition_penalty}
+    from transformers import LogitsProcessorList, RepetitionPenaltyLogitsProcessor
+
+    return {"logits_processor": LogitsProcessorList(
+        [RepetitionPenaltyLogitsProcessor(params.repetition_penalty, prompt_ignore_length=prompt_length)])}
 
 
 class ModelAdapter(Protocol):
@@ -114,7 +124,7 @@ class HFAdapter:
                 do_sample=params.temperature > 0,
                 temperature=max(params.temperature, 1e-5),
                 top_p=params.top_p,
-                repetition_penalty=params.repetition_penalty,
+                **repetition_settings(params, ids["input_ids"].shape[1]),
                 eos_token_id=self.tok.eos_token_id,
                 pad_token_id=pad,
             )
@@ -151,10 +161,10 @@ class LoRAAdapter(HFAdapter):
     def __init__(self, adapter_path: str, base_model: str | None = None, device: str | None = None,
                  merge: bool = True, trust_remote_code: bool = True):
         from peft import PeftConfig, PeftModel
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoTokenizer
 
         base_id = base_model or PeftConfig.from_pretrained(adapter_path).base_model_name_or_path
-        base = AutoModelForCausalLM.from_pretrained(base_id, trust_remote_code=trust_remote_code)
+        base = self._load_base(base_id, trust_remote_code)
         model = PeftModel.from_pretrained(base, adapter_path)
         if merge:
             model = model.merge_and_unload()
@@ -165,6 +175,96 @@ class LoRAAdapter(HFAdapter):
         if device:
             model.to(device)
         self.model = model.eval()
+
+    def _load_base(self, base_id: str, trust_remote_code: bool):
+        from transformers import AutoModelForCausalLM
+
+        return AutoModelForCausalLM.from_pretrained(base_id, trust_remote_code=trust_remote_code)
+
+
+def _jais_compat() -> None:
+    """Put back the helpers JAIS's own code imports, which transformers 5 removed. They're only used for
+    pruning and splitting a model over several GPUs, so nothing here calls them."""
+    import sys
+    import types
+
+    from transformers import pytorch_utils
+
+    def unused(*args, **kwargs):
+        raise NotImplementedError("Not available with this version of transformers.")
+
+    for name in ("find_pruneable_heads_and_indices", "prune_conv1d_layer"):
+        if not hasattr(pytorch_utils, name):
+            setattr(pytorch_utils, name, unused)
+    path = "transformers.utils.model_parallel_utils"
+    try:
+        importlib.import_module(path)
+    except ImportError:
+        sys.modules[path] = types.ModuleType(path)
+        sys.modules[path].assert_device_map = sys.modules[path].get_device_map = unused
+
+
+class JaisAdapter(LoRAAdapter):
+    """JAIS with a LoRA adapter. Its code predates transformers 5, so it can't use ``model.generate``."""
+
+    def __init__(self, adapter_path: str, device: str | None = None):
+        from transformers import PreTrainedModel
+
+        _jais_compat()
+        if not hasattr(PreTrainedModel, "get_head_mask"):
+            PreTrainedModel.get_head_mask = lambda self, mask, layers, chunked=False: [None] * layers
+        super().__init__(adapter_path, device=device)
+
+    @property
+    def context_size(self) -> int:
+        return self.model.config.n_positions
+
+    def generate(self, prompt: str, params: GenParams) -> str:
+        import torch
+        from transformers import (LogitsProcessorList, RepetitionPenaltyLogitsProcessor, TemperatureLogitsWarper,
+                                  TopPLogitsWarper)
+
+        ids = self.tok(prompt, return_tensors="pt", add_special_tokens=False).input_ids.to(self.model.device)
+        ids = ids[:, -(self.context_size - params.max_new_tokens):]
+        start = ids.shape[1]
+        rules = LogitsProcessorList([RepetitionPenaltyLogitsProcessor(
+            params.repetition_penalty, prompt_ignore_length=None if params.penalize_prompt else start)])
+        if params.temperature > 0:
+            rules += [TemperatureLogitsWarper(params.temperature), TopPLogitsWarper(params.top_p)]
+        cache, step = None, ids
+        with torch.no_grad():
+            for _ in range(params.max_new_tokens):
+                out = self.model(input_ids=step, past_key_values=cache, use_cache=True)
+                cache = out.past_key_values
+                scores = rules(ids, out.logits[:, -1].float())
+                step = torch.multinomial(scores.softmax(-1), 1) if params.temperature > 0 else scores.argmax(-1, keepdim=True)
+                if step.item() == self.tok.eos_token_id:
+                    break
+                ids = torch.cat([ids, step], dim=1)
+                if params.stop and any(s in self.tok.decode(ids[0, start:]) for s in params.stop):
+                    break
+        return _apply_stop(self.tok.decode(ids[0, start:], skip_special_tokens=True), params.stop)
+
+    def _load_base(self, base_id: str, trust_remote_code: bool):
+        """Build the model, then copy the weights in. With ``from_pretrained``, transformers 5 loads JAIS without
+        an error but randomises some of its weights again afterwards, and the model writes gibberish."""
+        from pathlib import Path
+
+        from huggingface_hub import snapshot_download
+        from safetensors.torch import load_file
+        from transformers import AutoConfig, AutoModelForCausalLM
+
+        config = AutoConfig.from_pretrained(base_id, trust_remote_code=True)
+        if not hasattr(config, "add_cross_attention"):
+            config.add_cross_attention = False  # the default before transformers 5
+        model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
+        weights = {}
+        folder = base_id if Path(base_id).is_dir() else snapshot_download(base_id, allow_patterns=["*.json", "*.py", "*.safetensors"])
+        for file in sorted(Path(folder).glob("*.safetensors")):
+            weights.update(load_file(file))
+        weights.setdefault("lm_head.weight", weights["transformer.wte.weight"])  # shared, so the file may leave it out
+        model.load_state_dict(weights)  # raises if anything is missing or left over
+        return model
 
 
 class HTTPAdapter:
@@ -219,20 +319,30 @@ class EchoAdapter:
         return " ".join(parts) if parts else f"(stub model) You said: {user}"
 
 
+def _gpu() -> str | None:
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else None
+
+
 def build_adapter(spec: str) -> ModelAdapter:
     """Build an adapter from a short spec string.
 
-    ``echo`` | ``hf:<path>`` | ``hf-4bit:<path>`` | ``lora:<adapter repo or path>`` | ``http:<url>`` | ``http-simple:<url>`` | ``py:<module:function>``
+    ``echo`` | ``hf:<path>`` | ``hf-gpu:<path>`` | ``hf-4bit:<path>`` | ``lora:<adapter repo or path>`` | ``jais:<adapter>`` | ``http:<url>`` | ``http-simple:<url>`` | ``py:<module:function>``
     """
     kind, _, arg = spec.partition(":")
     if kind == "echo":
         return EchoAdapter()
     if kind == "hf":
         return HFAdapter(arg)
+    if kind == "hf-gpu":
+        return HFAdapter(arg, device=_gpu())
     if kind == "hf-4bit":
         return HFAdapter(arg, load_in_4bit=True)
     if kind == "lora":
-        return LoRAAdapter(arg)
+        return LoRAAdapter(arg, device=_gpu())
+    if kind == "jais":
+        return JaisAdapter(arg, device=_gpu())
     if kind == "http":
         return HTTPAdapter(arg, style="openai")
     if kind == "http-simple":
