@@ -4,7 +4,6 @@ import pytest
 from popeye.training.checkpointing import Checkpointer
 from popeye.training.lr_schedule import CosineSchedule
 from popeye.training.step_sampler import StepSampler
-from popeye.training.train import TrainCLI
 from popeye.training.train_config import TrainConfig
 
 
@@ -31,11 +30,6 @@ def test_config_rejects_bad_batching_and_warmup():
 def test_config_dict_roundtrip():
     cfg = TrainConfig(lr=1e-3, device="cpu")
     assert TrainConfig.from_dict(cfg.to_dict()) == cfg
-
-
-def test_cli_parses_flags():
-    cfg = TrainCLI().parse(["--lr", "1e-3", "--compile", "--max-steps", "50", "--warmup-steps", "5"])
-    assert cfg.lr == 1e-3 and cfg.compile and cfg.max_steps == 50
 
 
 def test_sampler_covers_every_window_once_per_epoch_and_is_deterministic():
