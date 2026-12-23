@@ -55,7 +55,7 @@ The first plan (600M / 400M / 1B) was measured with Qwen2.5's tokenizer, which o
 
 ### Pretraining (first run)
 Full details in `docs/pretraining_run.md`.
-- `src/popeye/training/`: `Trainer` (gradient accumulation, bf16/fp16/fp32, AdamW, cosine schedule, eval, atomic checkpoints, exact resume), `StepSampler` (data order depends only on the step), `TrainConfig`, `eval_by_source.py` (per-source held-out loss). CLI: `python -m popeye.training.train --data-dir data/processed/pretraining --out-dir runs/popeye`.
+- `src/popeye/training/`: `Trainer` (gradient accumulation, bf16/fp16/fp32, AdamW, cosine schedule, eval, atomic checkpoints, exact resume), `StepSampler` (data order depends only on the step), `TrainConfig`, `eval_by_source.py` (per-source held-out loss). Run it as `Trainer(ModelConfig.from_tokenizer(), TrainConfig(data_dir=..., out_dir=...)).train()` (see `notebooks/pretrain.ipynb`).
 - 3,800 steps × 512 windows × 1,024 tokens (~1.99B tokens, just under one epoch), peak lr 6e-4 cosine to 6e-5, on Colab (T4, then L4/A100, resumed across GPUs).
 - Final val loss 3.61, perplexity 36.96, no overfitting. Per source (bits per character): English 1.267, Standard Arabic 1.474, Egyptian Arabic 1.521.
 - Checkpoints (`best.pt`, `ckpt_0003800.pt`) are on Drive, not in git. `src/popeye/inference/publish_to_hub.py` publishes weights-only packages (private by default).
@@ -91,6 +91,53 @@ Shared settings for JAIS, Qwen and POPEYE: LoRA r=16, alpha 32, dropout 0.05 on 
 - **JAIS gotcha:** never enable JAIS's built-in gradient checkpointing. Its checkpointed path drops the ALiBi `position_bias`, so the model would train with no position information.
 - **Running on a 16 GB Mac (MPS):** bf16 weights; JAIS 2 examples per pass × 16 accumulation, Qwen 1 × 32; `torch_empty_cache_steps=1` (Qwen also clears the cache after every pass via a callback); `PYTORCH_MPS_HIGH_WATERMARK_RATIO` 0.6 (JAIS) / 0.75 (Qwen), so a memory spike errors out instead of swapping. Without these, MPS's cache of freed memory grows until the machine swaps.
 
+### v2: bilingual context + grounded answer regeneration (full fine-tune, local)
+Addresses two measured weaknesses of the v1 context-SFT model: weak context use in English/code-switched answers
+(named a context exercise in only 35-50% of answers) and near-zero context use in arabic_only (every arabic_only
+context was English, so the model had to translate rather than copy; test loss barely moved with context in/out).
+
+- **`data/sft/arabic_glossary.json`**: a fixed Egyptian Arabic name, muscles, equipment and steps for all 251
+  `ExerciseCatalog` exercises (built by 6 parallel sub-agents, one shared muscle/equipment term table, merged
+  and deduplicated at 2 chunk boundaries). `ArabicGlossary` + `ArabicContextBuilder` (`sft_dataset_builder.py`)
+  rebuild `arabic_only` row contexts in Arabic script from it; `sft_dataset_builder.py context_arabic` writes
+  `data/sft/context_v2/arabic_context.jsonl` for train/validation.
+- **Regeneration scope** (not the whole dataset — only what measurement showed was broken): all 1,000
+  `arabic_only` rows (new Arabic context + new answer), the 225 `code_switched` and 428 `english` rows that
+  failed a grounding check (names no context exercise / names no context muscle), run through ~16 parallel
+  sub-agents following `sft_generation_guide.md` plus a "ground strictly in the given context" rule. 1,644 of
+  1,653 rewrites passed validation as-is (9 kept their old content). Merged into `data/sft/context_v2/{train,validation}.jsonl`
+  (1,460 / 184 rows replaced out of 3,606 / 455).
+- **Training**: same full fine-tune as v1 (`ContextSFT(..., run_name="release_v2", train_data_subdir="context_v2")`),
+  from the same `release` base. Final train loss 2.195, eval loss 2.327 (vs v1's 2.308 - slightly higher, expected
+  since v2's answers are less repetitive/templated).
+- **Evaluation gotcha (do this for any v2-trained model):** test questions/references stay frozen for
+  comparability, but `arabic_only` test rows must ALSO get Arabic context before evaluating - v2 training taught
+  the model "Arabic context -> Arabic answer", so testing it with the old all-English test context for
+  arabic_only crashes language-match to 0.32 (vs 0.88-0.92 for every other model/config). Built once via a
+  scratch script mirroring `ArabicContextBuilder` over `data/sft/context/test.jsonl`; belongs as a proper
+  `context_arabic` option for the test split if this is repeated.
+- **Result** (100-question comparison subset, `PENALTY_SCOPE="generated"` decoding, context fixed for arabic_only):
+  chrF 0.296 / keyword F1 0.586 / language match 0.950 overall (vs v1+decoding-fix: 0.309 / 0.619 / 0.890).
+  chrF/keyword-F1 look flat-to-slightly-down, but that metric doesn't measure what changed: v2's ENGLISH answers
+  name the exact context exercise in 76.5% of cases (vs 55.9% for v1+decoding-fix, and vs 64.7% for the ORIGINAL
+  REFERENCE ANSWERS) and invent an off-list exercise in only 19.6% (vs 39.2% / 37.3% for reference). Same pattern
+  code_switched (name grounding 88.2% vs 41.2% v1 vs 64.7% reference). arabic_only keyword F1 rose 0.407 -> 0.494
+  and language match 0.880 -> 0.920. Net: v2 is more grounded than v1 and than the training data's own references;
+  chrF/keyword-F1 undercount this because they reward surface overlap with the (unchanged) reference phrasing,
+  not correctness - a caveat worth fixing in the metric, not the model, before trusting chrF alone on this dataset.
+- Outputs: `runs/context-sft/release_v2/final` (model, untracked), `reports/context_sft/release_v2*` (untracked).
+- **Decoding sweep on v2** (`evaluate_decoding`, now takes a `test_data_subdir` so arabic_only test rows get the
+  fixed Arabic context too): `cad05` (penalty on generated tokens + context-aware decoding, alpha 0.5) is the
+  best config, beating `pen_gen` (no CAD) overall: chrF 0.299 / language match 0.96 / muscle grounding 1.00 /
+  hallucinated-exercise rate 0.133 (vs 0.296 / 0.95 / 0.961 / 0.187). Critically, CAD no longer breaks Arabic on
+  v2 - arabic_only language match holds at 0.92 across pen_gen/cad05/cad10, unlike on v1 where any CAD alpha
+  crashed it (0.88 -> 0.76/0.60), because the context CAD amplifies is now Arabic, not English. `cad10` overshoots:
+  code_switched language match falls to 0.79 and hallucination rises. Recommended default going forward: `cad05`.
+  (`muscle_grounding`/`name_grounding` are NaN for arabic_only: the regex that parses context entries only
+  matches the old English-script format, not the Arabic one - a metric gap, not a model gap, noted for anyone
+  extending `GroundingMetrics`.)
+
+
 ### Context SFT (full fine-tune, local)
 `src/popeye/training/context_sft.py` (`ContextPrompt`, `ContextSFTData`, `ContextSFT`, `AnswerMetrics`): full fine-tune on `data/sft/context/`, prompt `### System / ### Context (omitted when empty) / ### User / ### Assistant`, 3 epochs, effective batch 32 (1 x 32 on a 16 GB Mac; 2 x 16 ran out of memory), lr 1e-4 cosine, best checkpoint by validation loss. Trained model: `release` = `popeye-125m-release@f9d2acf`. A second base, `stage2` = `popeye-base-125m@c7374aa`, was tried and dropped (tied on chrF, worse Arabic-only language match); its model was deleted, results kept in `reports/context_sft/`. Outputs: `runs/context-sft/<name>/final`, `reports/context_sft/` (both untracked).
 - Gotchas: POPEYE's `forward(**kwargs)` makes HF Trainer skip dividing the loss by gradient accumulation (set `trainer.model_accepts_loss_kwargs = False`); `model.generate()` fails on transformers 5.23 (Cache object vs POPEYE's tuple cache), so evaluation uses its own greedy loop with repetition penalty 1.2.
@@ -116,7 +163,7 @@ Overall results (100 questions, greedy):
 - An earlier two-model run on all 460 test questions (JAIS vs Qwen, same metrics) produced `reports/model_comparison_results.md`. A later commit on `main` (`de502ac`) removed that report; it's recoverable from commit `8439102`.
 
 ## Repository layout
-- `notebooks/`: `english_pipeline_EDA.ipynb`, `exercise_db_EDA.ipynb` (EDA); `colab_pretrain.ipynb` (pretraining on Colab); `lora_sft_jais_256m_chat.ipynb`, `lora_sft_qwen2_5_0_5b_instruct.ipynb`, `popeye_excercise_pretraining2_finetuning.ipynb` (fine-tuning); `model_comparison_experiments.ipynb` (three-model comparison).
+- `notebooks/`: `english_pipeline_EDA.ipynb`, `exercise_db_EDA.ipynb` (EDA); `pretrain.ipynb` (pretraining on Colab); `lora_sft_jais_256m_chat.ipynb`, `lora_sft_qwen2_5_0_5b_instruct.ipynb`, `popeye_excercise_pretraining2_finetuning.ipynb` (fine-tuning); `model_comparison_experiments.ipynb` (three-model comparison).
 - `src/popeye/data/`: `dataset_downloader.py` (streams the token budgets into `data/raw/<source>/`), `corpus_cleaner.py` (Type A: `TypeAPreparation` + `CorpusCleaner`), `normalization_pipeline.py` (Type B `NormalizationPipeline`, lives inside the tokenizer), `noise_profiler.py` (noise/cleaning impact reports), `training_shards.py` (`.npy` windows), `pack_corpus.py` + `packed_dataset.py` (pretraining `train.bin`/`eval.bin`), `sft_dataset_builder.py` + `sft_generation_guide.md` (SFT dataset; local only).
 - `src/popeye/tokenization/`: `bilingual_tokenizer.py` (`BilingualTokenizer`, the interface to `tokenizer/metaspace/tokenizer.json`), `tokenizer_trainer.py`.
 - `src/popeye/modeling/`: `model_config.py`, `embeddings.py`, `attention.py`, `feedforward.py`, `rms_norm.py`, `rope.py`, `transformer_block.py`, `model.py`.

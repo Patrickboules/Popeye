@@ -826,6 +826,77 @@ class SFTContextAdder:
         return line
 
 
+class ArabicGlossary:
+    """The 251 ``ExerciseCatalog`` exercises with a fixed Egyptian Arabic name, muscles, equipment and steps.
+
+    Loads ``data/sft/arabic_glossary.json`` (one object per exercise: ``name``, ``name_ar``, ``muscles_ar`` -
+    an English-group-to-Arabic-term map, ``equipment_ar``, ``steps_ar``). Built once, by hand/LLM, so every
+    Arabic context and answer uses the same name and terms for a given exercise instead of an ad hoc translation.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.by_name = {e["name"]: e for e in json.loads(path.read_text())}
+
+    def get(self, name: str) -> dict:
+        return self.by_name[name]
+
+
+class ArabicContextBuilder:
+    """Rebuilds the ``context`` field of ``arabic_only`` rows in Egyptian Arabic, so the answer can copy facts
+    straight from it instead of translating from English.
+
+    Mirrors ``SFTContextAdder``'s seed-based logic (same seed, same NO_CONTEXT_SHARE / DISTRACTOR_SHARE), but
+    every entry is written with ``ArabicGlossary`` terms, and list contexts are capped at MAX_CANDIDATES entries
+    up front (the answer doesn't exist yet to trim by, so there is nothing to match names against).
+    General_qa seeds have no Arabic source answer, so their context is left empty rather than left in English.
+    """
+
+    NO_CONTEXT_SHARE = SFTContextAdder.NO_CONTEXT_SHARE
+    DISTRACTOR_SHARE = SFTContextAdder.DISTRACTOR_SHARE
+    MAX_CANDIDATES = 10
+
+    def __init__(self, glossary: ArabicGlossary, catalog: ExerciseCatalog) -> None:
+        self.glossary = glossary
+        self.catalog = catalog
+
+    def build(self, row_id: str, seed: dict) -> tuple[str, str]:
+        rng = random.Random(row_id)
+        if rng.random() < self.NO_CONTEXT_SHARE:
+            return "", "none"
+        c = seed["context"]
+        if "question" in c:
+            return "", "qa_answer_dropped"
+        if "exercise" in c:
+            entries = [self.full_entry(c["exercise"])] + [self.short_entry(a) for a in c.get("alternatives", [])[:3]]
+            if rng.random() < self.DISTRACTOR_SHARE:
+                entries.insert(rng.randrange(len(entries) + 1), self.full_entry(self._distractor(c["exercise"], rng)))
+            return "\n".join(entries), "full"
+        candidates = c.get("candidates") or c.get("exercises_in_user_order")
+        if not candidates:
+            return "", "none_seed_empty"
+        return "\n".join(self.short_entry(e) for e in candidates[:self.MAX_CANDIDATES]), "full"
+
+    def _distractor(self, exercise: dict, rng: random.Random) -> dict:
+        unrelated = [e for e in self.catalog.exercises if not set(e["primaryMuscles"]) & set(exercise["primaryMuscles"])]
+        return rng.choice(unrelated)
+
+    def short_entry(self, e: dict) -> str:
+        """One line per exercise: Arabic name, main muscles + helpers, equipment, all in Arabic."""
+        g = self.glossary.get(e["name"])
+        primary = [g["muscles_ar"][m] for m in e["primaryMuscles"]]
+        helpers = [g["muscles_ar"][m] for m in e["secondaryMuscles"]]
+        suffix = f" + {', '.join(helpers)}" if helpers else ""
+        return f"- {g['name_ar']}: {', '.join(primary)}{suffix} ({g['equipment_ar']})"
+
+    def full_entry(self, e: dict) -> str:
+        """The short line plus the Arabic steps, for single-exercise tasks."""
+        g = self.glossary.get(e["name"])
+        line = self.short_entry(e)
+        if g.get("steps_ar"):
+            line += "\n  الخطوات: " + " ".join(f"{i}. {s}" for i, s in enumerate(g["steps_ar"], 1))
+        return line
+
+
 class SFTDatasetBuilder:
     """Runs the prepare, assemble and context steps over ``data/raw/sft`` and ``data/sft``."""
 
@@ -862,7 +933,36 @@ class SFTDatasetBuilder:
         catalog = ExerciseCatalog(SFTSourceDownloader(self.raw_dir).exercises_path)
         return SFTContextAdder(self.sft_dir, catalog, BilingualTokenizer()).run()
 
+    def context_arabic(self) -> dict:
+        """Rebuilds the ``context`` of every ``arabic_only`` train/validation row in Arabic (see v2 plan).
+
+        Writes ``data/sft/context_v2/arabic_context.jsonl``: one ``{"id", "context", "kind"}`` per arabic_only
+        row, for ``regenerate_answers.py``-style scripts to merge back in alongside a newly written answer.
+        Leaves ``data/sft/context/`` and the test split untouched.
+        """
+        catalog = ExerciseCatalog(SFTSourceDownloader(self.raw_dir).exercises_path)
+        glossary = ArabicGlossary(self.sft_dir / "arabic_glossary.json")
+        builder = ArabicContextBuilder(glossary, catalog)
+        seeds = {s["seed_id"]: s for path in sorted((self.sft_dir / "seeds").glob("batch_*.jsonl"))
+                 for s in map(json.loads, path.read_text().splitlines())}
+        out_dir = self.sft_dir / "context_v2"
+        out_dir.mkdir(exist_ok=True)
+        kinds: Counter = Counter()
+        with open(out_dir / "arabic_context.jsonl", "w") as f:
+            for split in ("train", "validation"):
+                for line in (self.sft_dir / "context" / f"{split}.jsonl").read_text().splitlines():
+                    row = json.loads(line)
+                    if row["style"] != "arabic_only":
+                        continue
+                    context, kind = builder.build(row["id"], seeds[row["id"]])
+                    kinds[kind] += 1
+                    f.write(json.dumps({"id": row["id"], "context": context, "kind": kind}, ensure_ascii=False) + "\n")
+        stats = {"rows": sum(kinds.values()), "by_kind": dict(kinds)}
+        print(json.dumps(stats, indent=2))
+        return stats
+
 
 if __name__ == "__main__":
     builder = SFTDatasetBuilder()
-    {"prepare": builder.prepare, "assemble": builder.assemble, "context": builder.context}[sys.argv[1]]()
+    {"prepare": builder.prepare, "assemble": builder.assemble, "context": builder.context,
+     "context_arabic": builder.context_arabic}[sys.argv[1]]()
