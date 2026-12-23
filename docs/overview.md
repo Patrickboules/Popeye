@@ -43,7 +43,7 @@ Example: **عايز تمارين كتف**
 2. **Reading:** the helper model calls `find_exercises` for shoulders and sees up to 4 exercises.
 3. **Context:** it writes the facts, for example `- Side Lateral Raise: shoulders (dumbbell), beginner`, and hands them
    over with the question through the `ask_popeye` tool.
-4. **Context check:** code sends it back if nothing was read first, or if it is empty, too long, has more than 6
+4. **Context check:** code sends it back if nothing was read first, or if it is empty, too long, has more than 4
    exercises, names one that isn't in the library, or has the wrong muscle. After two returns it goes through anyway.
 5. **Answer:** the small model gets the question and the context, and writes the reply.
 6. **Answer check:** code looks for the wrong language, exercises that weren't in the context, wrong muscles and
