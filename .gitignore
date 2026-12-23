@@ -17,3 +17,9 @@ reports/
 
 # Training runs and checkpoints
 /runs/
+
+# Models, adapters and checkpoints saved by notebooks (the .ipynb files stay tracked)
+/notebooks/*/
+
+# Claude Code local state (agent worktrees)
+/.claude/
